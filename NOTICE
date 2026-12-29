@@ -20,8 +20,8 @@ They differ from Elixir in these ways:
   modules under src.
 * Calls to other compiler services, and calls to functions that older Elixir
   versions lack, go through ElixirTypes.Vendored.CompilerSupport.
-* Types are printed with Code.quoted_to_algebra/2 in place of
-  Code.Formatter.to_algebra/1.
+* Types are printed with CompilerSupport.quoted_to_algebra/1, which calls
+  Code.quoted_to_algebra/2, in place of Code.Formatter.to_algebra/1.
 * Module.Types.Descr builds the segments of an alias with String.to_atom/1
   in place of String.to_unsafe_atom/1.
 * Module.Types always infers signatures. Elixir reads the infer_signatures

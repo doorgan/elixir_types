@@ -1063,7 +1063,7 @@ defmodule ElixirTypes.Vendored.Module.Types.Descr do
   def to_quoted_string(descr, opts \\ []) do
     descr
     |> to_quoted(opts)
-    |> Code.quoted_to_algebra(escape: false)
+    |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra()
     |> Inspect.Algebra.format(98)
     |> IO.iodata_to_binary()
   end

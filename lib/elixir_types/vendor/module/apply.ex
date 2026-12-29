@@ -2593,7 +2593,7 @@ defmodule ElixirTypes.Vendored.Module.Types.Apply do
       :elixir_types_rewrite.erl_to_ex(mod, fun, [left, right])
 
     {fun, [], [to_quoted(left, collapse_structs: true), to_quoted(right, collapse_structs: true)]}
-    |> Code.quoted_to_algebra(escape: false)
+    |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra()
     |> Inspect.Algebra.format(98)
     |> IO.iodata_to_binary()
   end
@@ -2616,7 +2616,12 @@ defmodule ElixirTypes.Vendored.Module.Types.Apply do
   end
 
   defp clause_args_to_quoted_string(args, converter, opts) do
-    docs = Enum.map(args, &(&1 |> to_quoted(opts) |> Code.quoted_to_algebra(escape: false)))
+    docs =
+      Enum.map(
+        args,
+        &(&1 |> to_quoted(opts) |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra())
+      )
+
     args_docs_to_quoted_string(converter.(docs))
   end
 
@@ -2625,20 +2630,22 @@ defmodule ElixirTypes.Vendored.Module.Types.Apply do
       Enum.zip_with(args_types, domain, fn actual, expected ->
         if compatible?(actual, expected) or not has_simple_difference?(actual, expected) or
              term_type?(actual) do
-          actual |> to_quoted() |> Code.quoted_to_algebra(escape: false)
+          actual |> to_quoted() |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra()
         else
           common = opt_intersection(actual, expected)
 
           uncommon_doc =
             opt_difference(actual, expected)
             |> to_quoted()
-            |> Code.quoted_to_algebra(escape: false)
+            |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra()
             |> ansi_red()
 
           if empty?(common) do
             uncommon_doc
           else
-            common_doc = common |> to_quoted() |> Code.quoted_to_algebra(escape: false)
+            common_doc =
+              common |> to_quoted() |> ElixirTypes.Vendored.CompilerSupport.quoted_to_algebra()
+
             IA.glue(IA.concat(uncommon_doc, " or"), IA.nest(common_doc, 2))
           end
         end

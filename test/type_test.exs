@@ -16,6 +16,15 @@ defmodule ElixirTypes.TypeTest do
     assert Type.compatible?(integer, number)
   end
 
+  test "prints function types" do
+    descr = CompilerTypes.descriptor()
+
+    assert Type.to_string(Type.new(descr.fun([], descr.integer()))) == "(-> integer())"
+
+    assert Type.to_string(Type.new(descr.fun([descr.integer()], descr.atom()))) ==
+             "(integer() -> atom())"
+  end
+
   test "lists the maps and structs of a type with their atom keys" do
     descr = CompilerTypes.descriptor()
     map = descr.closed_map(id: {descr.integer(), false})

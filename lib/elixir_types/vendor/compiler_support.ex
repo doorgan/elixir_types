@@ -176,6 +176,22 @@ defmodule ElixirTypes.Vendored.CompilerSupport do
 
   ## Functions that older Elixir versions do not have
 
+  @spec quoted_to_algebra(Macro.t()) :: Inspect.Algebra.t()
+  if Version.match?(System.version(), ">= 1.17.0") do
+    def quoted_to_algebra(quoted), do: Code.quoted_to_algebra(quoted, escape: false)
+  else
+    # The formatter of these versions prints a function type in the form the
+    # parser gives it, a list with the arrow.
+    def quoted_to_algebra(quoted) do
+      quoted
+      |> Macro.prewalk(fn
+        {:__block__, [], [[{:->, _meta, [_args, _return]}] = fun]} -> fun
+        node -> node
+      end)
+      |> Code.quoted_to_algebra(escape: false)
+    end
+  end
+
   @spec popcount(non_neg_integer()) :: non_neg_integer()
   if Version.match?(System.version(), ">= 1.20.0") do
     def popcount(integer), do: Integer.popcount(integer)
