@@ -1,0 +1,61 @@
+name: Compare
+on:
+  schedule:
+    # Every day at 06:00 UTC.
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    name: Compare with Elixir main
+
+    permissions:
+      contents: read
+      issues: write
+
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: main
+          otp-version: "28.3.1"
+          version-type: strict
+
+      - name: Install Dependencies
+        run: mix deps.get
+
+      - name: Compare signatures
+        run: mix run scripts/compare_signatures.exs report.md
+
+      - name: Upload the report
+        if: always() && hashFiles('report.md') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: report.md
+
+      # The issue is open while signatures differ.
+      - name: Update the issue
+        if: always() && hashFiles('report.md') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: Signatures differ from Elixir main
+        run: |
+          number=$(gh issue list --state open --limit 100 --json number,title \
+            --jq 'map(select(.title == env.TITLE)) | .[0].number // empty')
+
+          {
+            # An issue body holds 65536 characters.
+            awk '/^### / && size > 55000 { exit } { size += length($0) + 1; print }' report.md
+            echo
+            echo "Full report: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > body.md
+
+          if ! grep -q '^### ' report.md; then
+            if [ -n "$number" ]; then gh issue close "$number"; fi
+          elif [ -n "$number" ]; then
+            gh issue edit "$number" --body-file body.md
+          else
+            gh issue create --title "$TITLE" --body-file body.md
+          fi
