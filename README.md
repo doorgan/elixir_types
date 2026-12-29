@@ -149,7 +149,7 @@ The cache is owned by the calling process. When a module is recompiled, call
 ### Low-level API
 
 If you need the data structures of the type checker itself,
-`ElixirTypes.CompilerTypes` exposes the vendored modules:
+`ElixirTypes.CompilerTypes` exposes its modules:
 
 ```elixir
 iex> {descriptor, _context} = ElixirTypes.CompilerTypes.infer_expr(quote(do: 1 + 2), __ENV__)
@@ -163,7 +163,7 @@ Copyright (c) 2026 Dorgan
 
 Licensed under the Apache License, Version 2.0. See `LICENSE`.
 
-The vendored expander and type checker are source code from the
+The expander and the type checker of this library are source code from the
 [Elixir project](https://github.com/elixir-lang/elixir), copyright The
 Elixir Team and Plataformatec, also licensed under the Apache License 2.0.
 See `NOTICE` for the list of files and how they differ from Elixir.

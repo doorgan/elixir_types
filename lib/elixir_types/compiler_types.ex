@@ -1,6 +1,6 @@
 defmodule ElixirTypes.CompilerTypes do
   @moduledoc """
-  The data structures of the vendored Elixir type checker.
+  The data structures of the Elixir type checker.
 
   The type checker represents a type as a descriptor. `descriptor/0` returns
   the module that builds and compares descriptors, and `infer_expr/3` returns
