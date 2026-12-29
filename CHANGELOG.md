@@ -1,1 +1,21 @@
 # Changelog
+
+## 0.1.0 (2026-12-29)
+
+
+### ⚠ BREAKING CHANGES
+
+* keep the signatures of other modules in the cache
+
+### Features
+
+* initial commit ([8830ba8](https://github.com/doorgan/elixir_types/commit/8830ba8522eed5e91e1511e505e04c7d7112e0db))
+* keep the signatures of other modules in the cache ([205a41a](https://github.com/doorgan/elixir_types/commit/205a41a9ca6576a9d5fff15a3f3b9152c403150f))
+
+
+### Bug Fixes
+
+* port the expander and the type checker from Elixir main ([8251433](https://github.com/doorgan/elixir_types/commit/8251433a750f67e469a8de2b5e3148ba5127d40a))
+* print function types on Elixir 1.15 and 1.16 ([838f7c1](https://github.com/doorgan/elixir_types/commit/838f7c15e404d8a7f4b371a82c3b0dc7f17ce0f8))
+
+## Changelog
