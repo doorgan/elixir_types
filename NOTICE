@@ -1,0 +1,32 @@
+ElixirTypes
+Copyright 2026 Dorgan
+
+This product includes source code from the Elixir project
+(https://github.com/elixir-lang/elixir), which is licensed under the
+Apache License 2.0.
+
+Copyright 2021 The Elixir Team.
+Copyright 2012 Plataformatec.
+
+The files under lib/elixir_types/vendor/elixir_1_20/module are the type
+checker of Elixir v1.20.0, from lib/elixir/lib/module/types.ex and
+lib/elixir/lib/module/types. They differ from Elixir v1.20.0 in these ways:
+
+* Modules live under the ElixirTypes.Vendored.Elixir1_20 namespace.
+* Calls to compiler services, and calls to functions that Elixir versions
+  before 1.20 do not have, go through
+  ElixirTypes.Vendored.Elixir1_20.CompilerSupport.
+* Module.Types.Of.reset_vars/2 reports the variables of the scope it leaves
+  to CompilerSupport.observe_vars/1. The report does not change any type.
+* Module.Types has an "ElixirTypes additions" section with infer_module/6
+  and infer_clause/9. They run the passes of infer/7 and return the local
+  signatures and clause contexts that infer/7 discards.
+* The files are formatted again with mix format, because the longer module
+  names move lines over the line length.
+
+The functions of lib/elixir_types/resolver/code.ex that read the exports and
+signatures of a module are derived from lib/elixir/lib/module/parallel_checker.ex
+of Elixir v1.20.0. They write to a table that the caller owns, and they infer
+the signatures of a module that has no checker chunk of Elixir v1.20.
+
+Each of these files has an SPDX header with its license and copyright.
