@@ -3,6 +3,8 @@ defmodule ElixirTypes.TypeTest do
 
   alias ElixirTypes.{CompilerTypes, Type}
 
+  doctest ElixirTypes.Type
+
   test "prints and compares checker descriptors" do
     descr = CompilerTypes.descriptor()
     integer = Type.new(descr.integer())

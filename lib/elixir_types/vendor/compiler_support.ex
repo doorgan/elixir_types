@@ -1,12 +1,6 @@
 # credo:disable-for-next-line Credo.Check.Readability.ModuleNames
 defmodule ElixirTypes.Vendored.CompilerSupport do
-  @moduledoc """
-  What the vendored expander and type checker need from outside themselves.
-
-  They are the same on every Elixir version, and they run
-  outside a compilation. This module answers what they ask of a compilation,
-  and it has the functions that older Elixir versions do not have.
-  """
+  @moduledoc false
 
   @spec new_env(module(), String.t()) :: Macro.Env.t()
   def new_env(module, file) do

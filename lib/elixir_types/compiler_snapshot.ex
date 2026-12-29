@@ -1,11 +1,5 @@
 defmodule ElixirTypes.CompilerSnapshot do
-  @moduledoc """
-  The vendored Elixir type checker that the package uses.
-
-  The package vendors the Elixir type checker under a private namespace.
-  This module keeps the snapshot choice in one place and exposes the same data
-  contracts that the compiler type checker uses.
-  """
+  @moduledoc false
 
   alias ElixirTypes.Vendored.Module.Types
 
@@ -27,22 +21,10 @@ defmodule ElixirTypes.CompilerSnapshot do
   end
 
   @doc """
-  Run the vendored module inference pass.
-
-  `defs` uses the compiler definition format. The return value contains the
-  inferred local signatures and unreachable definitions.
-  """
-  @spec infer(module(), term(), list(), list(), list(), Macro.Env.t(), {term(), term()}) ::
-          {map(), list()}
-  def infer(module, file, attrs, defs, used_private, env, cache) do
-    Types.infer(module, file, attrs, defs, used_private, env, cache)
-  end
-
-  @doc """
   Run the module inference pass and keep every local signature.
 
-  The return value contains the public signatures, as `infer/7` returns
-  them, and the local signatures of all definitions.
+  The return value contains the public signatures and the local signatures
+  of all definitions.
   """
   @spec infer_module(module(), term(), list(), list(), Macro.Env.t(), {term(), term()}) ::
           {map(), map()}
@@ -60,14 +42,6 @@ defmodule ElixirTypes.CompilerSnapshot do
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
     Types.infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs)
-  end
-
-  @doc """
-  Run the vendored compiler warning pass.
-  """
-  @spec warnings(module(), term(), list(), list(), term(), term()) :: list()
-  def warnings(module, file, attrs, defs, no_warn_undefined, cache) do
-    Types.warnings(module, file, attrs, defs, no_warn_undefined, cache)
   end
 
   @doc """
@@ -122,9 +96,4 @@ defmodule ElixirTypes.CompilerSnapshot do
   Return the expression module for the selected compiler snapshot.
   """
   def expression_module, do: ElixirTypes.Vendored.Module.Types.Expr
-
-  @doc """
-  Return the pattern module for the selected compiler snapshot.
-  """
-  def pattern_module, do: ElixirTypes.Vendored.Module.Types.Pattern
 end

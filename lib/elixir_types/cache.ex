@@ -1,19 +1,35 @@
 defmodule ElixirTypes.Cache do
   @moduledoc """
-  Keeps what the queries compute between calls.
+  Keeps the work of `ElixirTypes.signature/4` and `ElixirTypes.type_at/4`
+  between calls.
 
-  The cache keeps parsed sources, keyed by file and content MD5, the decoded
-  debug info and whole-module inference of compiled modules, keyed by BEAM
-  MD5, and the signatures of the modules the checked code calls. The cache
-  is two ETS tables owned by the caller:
+  By default every call parses the source and infers the modules it depends
+  on from scratch. If you make many calls, like an editor does, create a
+  cache and pass it along:
 
-      cache = ElixirTypes.Cache.new()
-      ElixirTypes.signature(MyApp.Worker, :run, 1, cache: cache)
-      ElixirTypes.type_at(source, 12, 5, file: path, cache: cache)
-      ElixirTypes.Cache.delete(cache)
+      iex> cache = ElixirTypes.Cache.new()
+      iex> source = "count = length([1, 2])\\ncount\\n"
+      iex> {:ok, found} = ElixirTypes.type_at(source, 2, 1, file: "script.exs", cache: cache)
+      iex> found.type
+      #ElixirTypes.Type<integer()>
+      iex> {:ok, signature} = ElixirTypes.signature(String, :to_integer, 1, cache: cache)
+      iex> [{[argument], result}] = signature.clauses
+      iex> {to_string(argument), to_string(result)}
+      {"binary()", "integer()"}
+      iex> ElixirTypes.Cache.delete(cache)
+      true
 
-  Call `forget/2` for a module that was compiled again, so its signatures
-  are read again.
+  The cache keeps:
+
+  * the parsed sources, by file name. A source with new contents is parsed
+    again.
+  * the debug info and the inferred signatures of compiled modules. A module
+    with a new BEAM file is inferred again.
+  * the signatures of the functions that the checked code calls in other
+    modules. Call `forget/2` when one of those modules is compiled again.
+
+  The cache is owned by the process that creates it, and other processes can
+  use it.
   """
 
   alias ElixirTypes.Exports
@@ -23,12 +39,27 @@ defmodule ElixirTypes.Cache do
 
   @type t :: %__MODULE__{table: :ets.tid(), signatures: :ets.tid()}
 
+  @doc """
+  Creates a cache.
+
+  The cache lives until the process that created it exits, or until
+  `delete/1` is called.
+
+      iex> cache = ElixirTypes.Cache.new()
+      iex> {:ok, _signature} = ElixirTypes.signature(Atom, :to_string, 1, cache: cache)
+      iex> ElixirTypes.Cache.delete(cache)
+      true
+
+  """
   @spec new() :: t()
   def new do
     options = [:set, :public, read_concurrency: true]
     %__MODULE__{table: :ets.new(__MODULE__, options), signatures: :ets.new(__MODULE__, options)}
   end
 
+  @doc """
+  Deletes the cache and frees its memory.
+  """
   @spec delete(t()) :: true
   def delete(%__MODULE__{table: table, signatures: signatures}) do
     :ets.delete(table)
@@ -36,8 +67,16 @@ defmodule ElixirTypes.Cache do
   end
 
   @doc """
-  Forget the signatures of `module`, for a module that was compiled again or
-  removed.
+  Forgets the signatures of `module`.
+
+  Call it when a module is compiled again or removed, so the next call reads
+  the signatures of its functions from the new BEAM file:
+
+      iex> cache = ElixirTypes.Cache.new()
+      iex> {:ok, _found} = ElixirTypes.type_at("uri = URI.parse(\\"/\\")\\nuri\\n", 2, 1, cache: cache)
+      iex> ElixirTypes.Cache.forget(cache, URI)
+      true
+
   """
   @spec forget(t(), module()) :: true
   def forget(%__MODULE__{signatures: signatures}, module), do: Exports.forget(signatures, module)

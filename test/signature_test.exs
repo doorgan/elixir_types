@@ -4,6 +4,9 @@ defmodule ElixirTypes.SignatureTest do
   alias ElixirTypes.{Signature, Type}
   alias ElixirTypes.Vendored.CompilerSupport
 
+  doctest ElixirTypes
+  doctest ElixirTypes.Signature
+
   defp clauses(%Signature{clauses: clauses}) do
     for {arguments, return} <- clauses do
       {Enum.map(arguments, &Type.to_string/1), Type.to_string(return)}

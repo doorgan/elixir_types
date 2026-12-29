@@ -3,6 +3,9 @@ defmodule ElixirTypes.TypeAtTest do
 
   alias ElixirTypes.{Cache, Type, TypeAt}
 
+  doctest ElixirTypes.Cache
+  doctest ElixirTypes.TypeAt
+
   @file_name "test/support/fixtures.ex"
   @source File.read!(@file_name)
 

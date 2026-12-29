@@ -1,9 +1,24 @@
 defmodule ElixirTypes.Type do
   @moduledoc """
-  A type produced by the Elixir type checker.
+  A type inferred by the Elixir type checker.
 
-  The struct wraps a descriptor of the vendored compiler snapshot. Treat the
-  descriptor as opaque and use the functions in this module to inspect it.
+  `ElixirTypes.signature/4` and `ElixirTypes.type_at/4` return their types as
+  these structs. A type prints in the syntax of the Elixir type system with
+  `to_string/2`, `Kernel.to_string/1`, string interpolation and
+  `Kernel.inspect/1`:
+
+      iex> {:ok, found} = ElixirTypes.type_at(~s(item = %{id: 1, name: "a"}\\nitem\\n), 2, 1)
+      iex> found.type
+      #ElixirTypes.Type<%{id: integer(), name: binary()}>
+      iex> "the type is \#{found.type}"
+      "the type is %{id: integer(), name: binary()}"
+
+  `maps/1` returns the keys of the maps and structs in a type, and
+  `subtype?/2` and `compatible?/2` compare two types.
+
+  The struct wraps a descriptor of the type checker. Use the functions of
+  this module to read it, or `ElixirTypes.CompilerTypes` to work with the
+  descriptor itself.
   """
 
   alias ElixirTypes.CompilerSnapshot
@@ -13,18 +28,41 @@ defmodule ElixirTypes.Type do
 
   @type t :: %__MODULE__{descr: term()}
 
-  @doc false
+  @doc """
+  Wraps a descriptor of the type checker in a type.
+
+      iex> descr = ElixirTypes.CompilerTypes.descriptor()
+      iex> ElixirTypes.Type.new(descr.list(descr.atom()))
+      #ElixirTypes.Type<list(atom())>
+
+  """
   @spec new(term()) :: t()
   def new(descr), do: %__MODULE__{descr: descr}
 
   @doc """
-  Return the compiler descriptor.
+  Returns the descriptor of the type checker.
+
+      iex> {:ok, found} = ElixirTypes.type_at("count = 1\\ncount\\n", 2, 1)
+      iex> descr = ElixirTypes.CompilerTypes.descriptor()
+      iex> ElixirTypes.Type.descr(found.type) == descr.integer()
+      true
+
   """
   @spec descr(t()) :: term()
   def descr(%__MODULE__{descr: descr}), do: descr
 
   @doc """
-  Convert the type to quoted Elixir type syntax.
+  Converts the type to a quoted expression in the syntax of the Elixir type
+  system.
+
+      iex> {:ok, found} = ElixirTypes.type_at(~s(item = %{id: 1}\\nitem\\n), 2, 1)
+      iex> found.type |> ElixirTypes.Type.to_quoted() |> Macro.to_string()
+      "%{id: integer()}"
+
+  ## Options
+
+  * `:collapse_structs` - when `true`, the fields of a struct are left out
+    if they have the type of the struct's definition. Defaults to `true`.
   """
   @spec to_quoted(t(), keyword()) :: Macro.t()
   def to_quoted(%__MODULE__{descr: descr}, opts \\ []) do
@@ -32,7 +70,14 @@ defmodule ElixirTypes.Type do
   end
 
   @doc """
-  Convert the type to a string in Elixir type syntax.
+  Converts the type to a string in the syntax of the Elixir type system.
+
+      iex> {:ok, signature} = ElixirTypes.signature(:erlang, :abs, 1)
+      iex> [domain] = signature.domain
+      iex> ElixirTypes.Type.to_string(domain)
+      "float() or integer()"
+
+  It accepts the options of `to_quoted/2`.
   """
   @spec to_string(t(), keyword()) :: String.t()
   def to_string(%__MODULE__{descr: descr}, opts \\ []) do
@@ -40,7 +85,18 @@ defmodule ElixirTypes.Type do
   end
 
   @doc """
-  Return `true` when every value of `left` is a value of `right`.
+  Returns `true` if every value of `left` is a value of `right`.
+
+      iex> {:ok, signature} = ElixirTypes.signature(:erlang, :abs, 1)
+      iex> [number] = signature.domain
+      iex> [{[integer], _result} | _clauses] = signature.clauses
+      iex> {to_string(integer), to_string(number)}
+      {"integer()", "float() or integer()"}
+      iex> ElixirTypes.Type.subtype?(integer, number)
+      true
+      iex> ElixirTypes.Type.subtype?(number, integer)
+      false
+
   """
   @spec subtype?(t(), t()) :: boolean()
   def subtype?(%__MODULE__{descr: left}, %__MODULE__{descr: right}) do
@@ -48,7 +104,20 @@ defmodule ElixirTypes.Type do
   end
 
   @doc """
-  Return `true` when `left` is compatible with `right` under gradual typing.
+  Returns `true` if a value of type `left` is accepted where `right` is
+  expected.
+
+  This is the check the type checker runs on the arguments of a call. A
+  `dynamic()` type is accepted if some of its values are in `right`:
+
+      iex> descr = ElixirTypes.CompilerTypes.descriptor()
+      iex> dynamic = ElixirTypes.Type.new(descr.dynamic())
+      iex> integer = ElixirTypes.Type.new(descr.integer())
+      iex> ElixirTypes.Type.compatible?(dynamic, integer)
+      true
+      iex> ElixirTypes.Type.subtype?(dynamic, integer)
+      false
+
   """
   @spec compatible?(t(), t()) :: boolean()
   def compatible?(%__MODULE__{descr: left}, %__MODULE__{descr: right}) do
@@ -56,16 +125,27 @@ defmodule ElixirTypes.Type do
   end
 
   @doc """
-  Return the maps and structs the type can be, with their atom keys.
+  Returns the maps and structs the type can be, with their atom keys.
 
   Each element is `{struct, keys}`, and `struct` is `nil` for a map. The keys
   of a struct are the fields of its definition.
 
-      iex> {:ok, found} = ElixirTypes.type_at(source, line, column)
-      iex> ElixirTypes.Type.to_string(found.type)
-      "%URI{} or %{id: integer()} or nil"
+      iex> source = \"""
+      ...> value = if System.get_env("HOME"), do: %URI{path: "/"}, else: %{id: 1}
+      ...> value
+      ...> \"""
+      iex> {:ok, found} = ElixirTypes.type_at(source, 2, 1)
       iex> ElixirTypes.Type.maps(found.type)
-      [{URI, [:scheme, :authority, :userinfo, :host, :port, :path, :query, :fragment]}, {nil, [:id]}]
+      [
+        {URI, [:scheme, :authority, :userinfo, :host, :port, :path, :query, :fragment]},
+        {nil, [:id]}
+      ]
+
+  A type with no map or struct gives an empty list:
+
+      iex> {:ok, found} = ElixirTypes.type_at("count = 1\\ncount\\n", 2, 1)
+      iex> ElixirTypes.Type.maps(found.type)
+      []
 
   """
   @spec maps(t()) :: [{module() | nil, [atom()]}]

@@ -1,9 +1,19 @@
 defmodule ElixirTypes.CompilerTypes do
   @moduledoc """
-  The low-level API of the vendored Elixir type checker.
+  The data structures of the vendored Elixir type checker.
 
-  The low-level API returns Elixir compiler descriptors. Wrap a descriptor in
-  `ElixirTypes.Type` to print or compare it.
+  The type checker represents a type as a descriptor. `descriptor/0` returns
+  the module that builds and compares descriptors, and `infer_expr/3` returns
+  the descriptor of an expression. Wrap a descriptor with
+  `ElixirTypes.Type.new/1` to print it:
+
+      iex> descr = ElixirTypes.CompilerTypes.descriptor()
+      iex> ElixirTypes.Type.new(descr.opt_union(descr.integer(), descr.atom([:ok])))
+      #ElixirTypes.Type<:ok or integer()>
+
+  The descriptor module and the descriptors are the ones of the Elixir
+  revision listed in the `NOTICE` file, and they change when a release of
+  this package moves to a newer revision.
   """
 
   alias ElixirTypes.CompilerSnapshot
@@ -11,45 +21,51 @@ defmodule ElixirTypes.CompilerTypes do
   @type descriptor :: term()
 
   @doc """
-  Infer all local definitions in compiler definition format.
+  Returns the descriptor of a quoted expression and the context of the type
+  checker after the expression.
 
-  This is `Module.Types.infer/7` of the vendored checker.
+  With a `Macro.Env`, the expression is expanded in that environment first:
+
+      iex> {descriptor, _context} =
+      ...>   ElixirTypes.CompilerTypes.infer_expr(quote(do: 1 + 2), __ENV__)
+      iex> ElixirTypes.Type.new(descriptor)
+      #ElixirTypes.Type<integer()>
+
+  The other forms take an expression that is already expanded, which has
+  remote calls in place of operators and imports:
+
+      iex> expression = {{:., [], [:erlang, :+]}, [], [1, 2.0]}
+      iex> {descriptor, _context} = ElixirTypes.CompilerTypes.infer_expr(expression)
+      iex> ElixirTypes.Type.new(descriptor)
+      #ElixirTypes.Type<float()>
+
+  ## Options
+
+  * `:file` - the file name the type checker reports. Defaults to the file
+    of the environment, or to `"nofile"`.
+  * `:module` - the module the expression belongs to. Defaults to the module
+    of the environment.
   """
-  def infer(module, file, attrs, defs, used_private, env, cache) do
-    CompilerSnapshot.infer(module, file, attrs, defs, used_private, env, cache)
-  end
-
-  @doc """
-  Run the warning pass of the vendored checker.
-  """
-  def warnings(module, file, attrs, defs, no_warn_undefined, cache) do
-    CompilerSnapshot.warnings(module, file, attrs, defs, no_warn_undefined, cache)
-  end
-
-  @doc """
-  Infer one compiler expression with the vendored compiler expression pass.
-
-  Pass a `%Macro.Env{}` to use its module, file, and warning context.
-  """
+  @spec infer_expr(Macro.t(), Macro.Env.t() | keyword() | nil, keyword()) ::
+          {descriptor(), map()}
   def infer_expr(ast, env_or_options \\ nil, options \\ []) do
     CompilerSnapshot.infer_expr(ast, env_or_options, options)
   end
 
   @doc """
-  Return the vendored set-theoretic descriptor module.
+  Returns the module that builds and compares descriptors.
 
-  The descriptor API includes unions, intersections, differences, gradual
-  types, recursive types, function domains, maps, tuples, lists, and printers.
+  It is the descriptor module of the Elixir type checker, with functions for the
+  basic types, unions, intersections, differences, maps, tuples, lists and
+  functions:
+
+      iex> descr = ElixirTypes.CompilerTypes.descriptor()
+      iex> descr.subtype?(descr.integer(), descr.term())
+      true
+      iex> ElixirTypes.Type.new(descr.closed_map(id: {descr.integer(), false}))
+      #ElixirTypes.Type<%{id: integer()}>
+
   """
+  @spec descriptor() :: module()
   def descriptor, do: CompilerSnapshot.descriptor_module()
-
-  @doc """
-  Return the vendored expression inference module.
-  """
-  def expression, do: CompilerSnapshot.expression_module()
-
-  @doc """
-  Return the vendored pattern inference module.
-  """
-  def pattern, do: CompilerSnapshot.pattern_module()
 end

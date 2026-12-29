@@ -4,6 +4,8 @@ defmodule ElixirTypes.CompilerTypesTest do
   alias ElixirTypes.CompilerTypes
   alias ElixirTypes.Vendored.Module.Types.Descr
 
+  doctest ElixirTypes.CompilerTypes
+
   test "runs the vendored expression checker" do
     ast = {{:., [], [:erlang, :+]}, [], [1, 2]}
 

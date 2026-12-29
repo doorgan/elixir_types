@@ -1,17 +1,34 @@
 defmodule ElixirTypes.Signature do
   @moduledoc """
-  The signature the Elixir type checker assigns to a remote function.
+  The signature of a function, returned by `ElixirTypes.signature/4`.
 
-  `kind` is `:strong` for signatures defined by the type core and `:infer`
-  for signatures inferred from the function body. `domain` is the union of
-  all argument types per position, or `nil` when the checker has none.
-  Each clause pairs argument types with the return type.
+      iex> {:ok, signature} = ElixirTypes.signature(:erlang, :abs, 1)
+      iex> {signature.module, signature.function, signature.arity}
+      {:erlang, :abs, 1}
+      iex> for {arguments, result} <- signature.clauses do
+      ...>   {Enum.map(arguments, &to_string/1), to_string(result)}
+      ...> end
+      [{["integer()"], "integer()"}, {["float()"], "float()"}]
+      iex> Enum.map(signature.domain, &to_string/1)
+      ["float() or integer()"]
+      iex> {signature.kind, signature.source}
+      {:strong, :builtin}
 
-  `source` tells where the signature came from:
+  ## Fields
 
-  * `:builtin` - the type core defines it, for example `:erlang` BIFs.
-  * `:chunk` - the `ExCk` chunk written by the compiler.
-  * `:debug_info` - the type core inferred it from the module debug info.
+  * `:module`, `:function`, `:arity` - the function.
+  * `:clauses` - a list of `{arguments, result}`, with one type per argument.
+    A call returns the result of the clauses its arguments match.
+  * `:domain` - one type per argument, with all the values the function
+    accepts in that position. It is `nil` for a signature with one clause,
+    whose arguments are the domain.
+  * `:kind` - `:strong` if the type checker defines the signature, or
+    `:infer` if it was inferred from the body of the function.
+  * `:source` - where the signature came from:
+    * `:builtin` - it is defined by the type checker, like the ones of the
+      `:erlang` BIFs.
+    * `:chunk` - the compiler stored it in the module's `ExCk` chunk.
+    * `:debug_info` - it was inferred from the module's debug info.
   """
 
   alias ElixirTypes.{CompilerSnapshot, Exports, Inference, Type}

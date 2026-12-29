@@ -1,18 +1,37 @@
 defmodule ElixirTypes.TypeAt do
   @moduledoc """
-  The type the Elixir type checker assigns to the symbol at a position.
+  The type of a variable or a function call, returned by
+  `ElixirTypes.type_at/4`.
 
-  `kind` is `:variable` for a variable and `:call` for a function call or
-  capture. `name` is the variable name, or `{module, function, arity}` for a
-  call. `line` and `column` are the 1-based start of the symbol in the
-  source. For a call, `type` is the type of the call expression.
+      iex> source = \"""
+      ...> defmodule Cart do
+      ...>   def total(items) do
+      ...>     count = length(items)
+      ...>     count * 2
+      ...>   end
+      ...> end
+      ...> \"""
+      iex> {:ok, found} = ElixirTypes.type_at(source, 3, 15)
+      iex> {found.kind, found.name, found.line, found.column, found.source}
+      {:call, {:erlang, :length, 1}, 3, 13, :source}
+      iex> found.type
+      #ElixirTypes.Type<integer()>
 
-  `source` tells which definition the checker checked:
+  ## Fields
 
-  * `:source` - the definition expanded from the given source.
-  * `:beam` - the definition the compiled module stores in its debug info,
-    used when the source definition cannot be expanded outside a
-    compilation and its position matches the compiled one.
+  * `:kind` - `:variable` for a variable, or `:call` for a function call or
+    a function capture.
+  * `:name` - the name of the variable, or `{module, function, arity}` for a
+    call.
+  * `:line`, `:column` - where the name starts in the source, counted
+    from 1.
+  * `:type` - the `ElixirTypes.Type` of the variable, or of the result of
+    the call.
+  * `:source` - which definition of the function was type checked:
+    * `:source` - the one in the given source.
+    * `:beam` - the one in the debug info of the compiled module. It is used
+      for a function that can only be expanded while its module is being
+      compiled, when the compiled function is at the same position.
   """
 
   alias ElixirTypes.{Inference, Source, Type}
