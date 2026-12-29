@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0](https://github.com/doorgan/elixir_types/compare/v0.1.1...v0.2.0) (2026-12-29)
+
+
+### Features
+
+* add Cache.warm/2 ([03f3ea7](https://github.com/doorgan/elixir_types/commit/03f3ea7fbaa21083bb5ded5ace73bc5310ee906a))
+
+
+### Bug Fixes
+
+* infer only the functions a query needs and keep definitions out of the cache ([dcf1b7b](https://github.com/doorgan/elixir_types/commit/dcf1b7b2d24d0448cde1468e77f1ec8d521ac618))
+
 ## [0.1.1](https://github.com/doorgan/elixir_types/compare/v0.1.0...v0.1.1) (2026-12-29)
 
 
