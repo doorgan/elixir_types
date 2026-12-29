@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.1](https://github.com/doorgan/elixir_types/compare/v0.1.0...v0.1.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* infer the signatures of other modules one function at a time ([7443c06](https://github.com/doorgan/elixir_types/commit/7443c06385b27808e18a76d2d351a1670c3c179a))
+
 ## 0.1.0 (2026-12-29)
 
 
