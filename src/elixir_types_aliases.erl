@@ -2,21 +2,21 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_aliases).
+-module(elixir_types_aliases).
 -export([inspect/1, concat/1, safe_concat/1, format_error/1,
          ensure_loaded/3, expand/4, expand_or_concat/4, alias/6, require/5]).
--include("elixir_types_1_20.hrl").
+-include("elixir_types.hrl").
 
 inspect(Atom) when is_atom(Atom) ->
-  case 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':is_bootstrap() of
+  case 'Elixir.ElixirTypes.Vendored.CompilerSupport':is_bootstrap() of
     true  -> atom_to_binary(Atom);
     false -> 'Elixir.Macro':inspect_atom(literal, Atom)
   end.
 
 require(Meta, Ref, Opts, E, Trace) ->
-  Trace andalso elixir_types_1_20_env:trace({require, Meta, Ref, Opts}, E),
+  Trace andalso elixir_types_env:trace({require, Meta, Ref, Opts}, E),
   E#{requires := ordsets:add_element(Ref, ?key(E, requires))}.
 
 alias(Meta, Ref, IncludeByDefault, Opts, E, Trace) ->
@@ -29,7 +29,7 @@ alias(Meta, Ref, IncludeByDefault, Opts, E, Trace) ->
           macro_aliases := remove_macro_alias(Meta, Ref, MacroAliases)}};
 
     {ok, New} ->
-      Trace andalso elixir_types_1_20_env:trace({alias, Meta, Ref, New, Opts}, E),
+      Trace andalso elixir_types_env:trace({alias, Meta, Ref, New, Opts}, E),
       {ok, New,
        E#{aliases := store_alias(New, Ref, Aliases),
           macro_aliases := store_macro_alias(Meta, New, Ref, MacroAliases)}};
@@ -122,7 +122,7 @@ expand(Meta, [H | T], Aliases, E, Trace) ->
   case lookup(Lookup, Aliases, Counter) of
     Lookup -> [H | T];
     Atom ->
-      Trace andalso elixir_types_1_20_env:trace({alias_expansion, Meta, Lookup, Atom}, E),
+      Trace andalso elixir_types_env:trace({alias_expansion, Meta, Lookup, Atom}, E),
       case T of
         [] -> Atom;
         _  -> concat([Atom | T])
@@ -143,7 +143,7 @@ expand_or_concat(Meta, List, E, Trace) ->
 ensure_loaded(_Meta, 'Elixir.Kernel', _E) ->
   ok;
 ensure_loaded(Meta, Module, #{module := Module} = E) ->
-  'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, {circular_module, Module});
+  'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, {circular_module, Module});
 ensure_loaded(Meta, Module, E) ->
   case code:ensure_loaded(Module) of
     {module, Module} ->
@@ -161,14 +161,14 @@ ensure_loaded(Meta, Module, E) ->
             false -> unloaded_module
           end,
 
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, {Kind, Module})
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, {Kind, Module})
       end
   end.
 
 wait_for_module(Module, Meta, E) ->
   case erlang:get(elixir_compiler_info) of
     undefined -> not_found;
-    _ -> 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':ensure_compiled(Module, module, hard, elixir_types_1_20_utils:get_line(Meta, E))
+    _ -> 'Elixir.ElixirTypes.Vendored.CompilerSupport':ensure_compiled(Module, module, hard, elixir_types_utils:get_line(Meta, E))
   end.
 
 %% Receives a list of atoms, binaries or lists

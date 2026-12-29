@@ -2,17 +2,17 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
 %% Module responsible for handling imports and conflicts
 %% between local functions and imports.
-%% For imports dispatch, please check elixir_dispatch.
--module(elixir_types_1_20_import).
+%% For imports dispatch, please check elixir_types_dispatch.
+-module(elixir_types_import).
 -export([import/6, import/7, special_form/2,
          record/4, ensure_no_local_conflict/3,
          format_error/1]).
 -compile(inline_list_funcs).
--include("elixir_types_1_20.hrl").
+-include("elixir_types.hrl").
 
 import(Meta, Ref, Opts, E, Warn, Trace) ->
   import(Meta, Ref, Opts, E, Warn, Trace, fun Ref:'__info__'/1).
@@ -20,9 +20,14 @@ import(Meta, Ref, Opts, E, Warn, Trace) ->
 import(Meta, Ref, Opts, E, Warn, Trace, InfoCallback) ->
   case import_only_except(Meta, Ref, Opts, E, Warn, InfoCallback) of
     {Functions, Macros, Added} ->
-      Trace andalso elixir_types_1_20_env:trace({import, Meta, Ref, Opts}, E),
-      EI = E#{functions := Functions, macros := Macros},
-      {ok, Added, elixir_types_1_20_aliases:require(Meta, Ref, [{warn, false} | Opts], EI, Trace)};
+      Trace andalso elixir_types_env:trace({import, Meta, Ref, Opts}, E),
+      %% Keep a record of empty imports so a later :except cannot restore them.
+      EFuns = case Added of
+        true -> Functions;
+        false -> [{Ref, []} | Functions]
+      end,
+      EI = E#{functions := EFuns, macros := Macros},
+      {ok, Added, elixir_types_aliases:require(Meta, Ref, [{warn, false} | Opts], EI, Trace)};
 
     {error, Reason} ->
       {error, Reason}
@@ -51,18 +56,8 @@ import_only_except(Meta, Ref, Opts, E, Warn, InfoCallback) ->
 
 import_only_except(Meta, Ref, MaybeOnly, Except, E, Warn, InfoCallback) ->
   case MaybeOnly of
-    {only, functions} ->
-      {Added1, _Used1, Funs} = import_functions(Meta, Ref, Except, E, Warn, InfoCallback),
-      {Funs, keydelete(Ref, ?key(E, macros)), Added1};
-
-    {only, macros} ->
-      {Added2, _Used2, Macs} = import_macros(Meta, Ref, Except, E, Warn, InfoCallback),
-      {keydelete(Ref, ?key(E, functions)), Macs, Added2};
-
-    {only, sigils} ->
-      {Added1, _Used1, Funs} = import_sigil_functions(Meta, Ref, Except, E, Warn, InfoCallback),
-      {Added2, _Used2, Macs} = import_sigil_macros(Meta, Ref, Except, E, Warn, InfoCallback),
-      {Funs, Macs, Added1 or Added2};
+    {only, Only} when Only =:= functions; Only =:= macros; Only =:= sigils ->
+      import_selected(Meta, Ref, Only, Except, E, Warn, InfoCallback);
 
     {only, DupOnly} when is_list(DupOnly) ->
       case ensure_keyword_list(DupOnly) of
@@ -70,7 +65,7 @@ import_only_except(Meta, Ref, MaybeOnly, Except, E, Warn, InfoCallback) ->
           Only = ensure_no_duplicates(DupOnly, only, Meta, E, Warn),
           {Added1, Used1, Funs} = import_listed_functions(Meta, Ref, Only, E, Warn, InfoCallback),
           {Added2, Used2, Macs} = import_listed_macros(Meta, Ref, Only, E, Warn, InfoCallback),
-          [Warn andalso 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {invalid_import, {Ref, Name, Arity}}) ||
+          [Warn andalso 'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {invalid_import, {Ref, Name, Arity}}) ||
             {Name, Arity} <- (Only -- Used1) -- Used2],
           {Funs, Macs, Added1 or Added2};
 
@@ -85,9 +80,7 @@ import_only_except(Meta, Ref, MaybeOnly, Except, E, Warn, InfoCallback) ->
       {error, {invalid_option, only, Other}};
 
     false ->
-      {Added1, _Used1, Funs} = import_functions(Meta, Ref, Except, E, Warn, InfoCallback),
-      {Added2, _Used2, Macs} = import_macros(Meta, Ref, Except, E, Warn, InfoCallback),
-      {Funs, Macs, Added1 or Added2}
+      import_selected(Meta, Ref, false, Except, E, Warn, InfoCallback)
   end.
 
 import_listed_functions(Meta, Ref, Only, E, Warn, InfoCallback) ->
@@ -98,41 +91,46 @@ import_listed_macros(Meta, Ref, Only, E, Warn, InfoCallback) ->
   New = intersection(Only, get_macros(InfoCallback)),
   calculate_key(Meta, Ref, ?key(E, macros), New, E, Warn).
 
-import_functions(Meta, Ref, Except, E, Warn, InfoCallback) ->
-  calculate_except(Meta, Ref, Except, ?key(E, functions), E, Warn, fun() ->
-    get_functions(Ref, InfoCallback)
-  end).
+import_selected(Meta, Ref, Only, Except, E, Warn, InfoCallback) ->
+  #{functions := OldFuns, macros := OldMacs} = E,
+  {PreviousFuns, PreviousMacs, Exclusions} = case Except of
+    false ->
+      {false, false, []};
+    _ when Only =/= false ->
+      {false, false, Except};
+    _ ->
+      case {lists:keyfind(Ref, 1, OldFuns), lists:keyfind(Ref, 1, OldMacs)} of
+        {false, false} -> {false, false, Except};
+        {Funs, Macs} -> {import_entries(Funs), import_entries(Macs), Except}
+      end
+  end,
+  NewFuns = select_imports(functions, Only, PreviousFuns, Exclusions,
+    fun() -> get_functions(Ref, InfoCallback) end),
+  {Added1, _, Functions} = calculate_key(Meta, Ref, OldFuns, NewFuns, E, Warn),
+  NewMacs = select_imports(macros, Only, PreviousMacs, Exclusions,
+    fun() -> get_macros(InfoCallback) end),
+  {Added2, _, Macros} = calculate_key(Meta, Ref, OldMacs, NewMacs, E, Warn),
+  {Functions, Macros, Added1 or Added2}.
 
-import_macros(Meta, Ref, Except, E, Warn, InfoCallback) ->
-  calculate_except(Meta, Ref, Except, ?key(E, macros), E, Warn, fun() ->
-    get_macros(InfoCallback)
-  end).
+import_entries(false) -> [];
+import_entries({_Ref, Entries}) -> Entries.
 
-import_sigil_functions(Meta, Ref, Except, E, Warn, InfoCallback) ->
-  calculate_except(Meta, Ref, Except, ?key(E, functions), E, Warn, fun() ->
-    filter_sigils(InfoCallback(functions))
-  end).
-
-import_sigil_macros(Meta, Ref, Except, E, Warn, InfoCallback) ->
-  calculate_except(Meta, Ref, Except, ?key(E, macros), E, Warn, fun() ->
-    filter_sigils(InfoCallback(macros))
-  end).
-
-calculate_except(Meta, Key, false, Old, E, Warn, Existing) ->
-  New = remove_underscored(Existing()),
-  calculate_key(Meta, Key, Old, New, E, Warn);
-
-calculate_except(Meta, Key, Except, Old, E, Warn, Existing) ->
+select_imports(functions, macros, _Previous, _Except, _Exports) -> [];
+select_imports(macros, functions, _Previous, _Except, _Exports) -> [];
+select_imports(_Kind, Only, Previous, Except, Exports) ->
+  Available = case Previous of
+    false -> remove_underscored(Exports());
+    _ -> Previous
+  end,
+  Selected = case Only of
+    sigils -> filter_sigils(Available);
+    _ -> Available
+  end,
   %% We are not checking existence of exports listed in :except
   %% option on purpose: to support backwards compatible code.
   %% For example, "import String, except: [trim: 1]"
   %% should work across all Elixir versions.
-  New =
-    case lists:keyfind(Key, 1, Old) of
-      false -> remove_underscored(Existing()) -- Except;
-      {Key, OldImports} -> OldImports -- Except
-    end,
-  calculate_key(Meta, Key, Old, New, E, Warn).
+  Selected -- Except.
 
 calculate_key(Meta, Key, Old, New, E, Warn) ->
   case ordsets:from_list(New) of
@@ -149,7 +147,7 @@ record(_Tuple, Receiver, Module, Function)
   when Function == nil; Module == Receiver -> false;
 record(Tuple, Receiver, Module, _Function) ->
   try
-    {Set, _Bag} = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':data_tables(Module),
+    {Set, _Bag} = 'Elixir.ElixirTypes.Vendored.CompilerSupport':data_tables(Module),
     ets:insert(Set, {{import, Tuple}, Receiver}),
     true
   catch
@@ -159,11 +157,11 @@ record(Tuple, Receiver, Module, _Function) ->
 ensure_no_local_conflict('Elixir.Kernel', _All, _E) ->
   ok;
 ensure_no_local_conflict(Module, AllDefinitions, E) ->
-  {Set, _} = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':data_tables(Module),
+  {Set, _} = 'Elixir.ElixirTypes.Vendored.CompilerSupport':data_tables(Module),
 
   [try
      Receiver = ets:lookup_element(Set, {import, Pair}, 2),
-     'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':module_error(Meta, E, ?MODULE, {import_conflict, Receiver, Pair})
+     'Elixir.ElixirTypes.Vendored.CompilerSupport':module_error(Meta, E, ?MODULE, {import_conflict, Receiver, Pair})
    catch
     error:badarg -> false
    end || {Pair, _, Meta, _} <- AllDefinitions].
@@ -218,7 +216,7 @@ ensure_no_special_form_conflict(Set, Key, Meta, E, Warn) ->
   lists:filter(fun({Name, Arity}) ->
     case special_form(Name, Arity) of
       true  ->
-        Warn andalso 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {special_form_conflict, {Key, Name, Arity}}),
+        Warn andalso 'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {special_form_conflict, {Key, Name, Arity}}),
         false;
       false ->
         true
@@ -229,7 +227,7 @@ ensure_no_duplicates(Option, Kind, Meta, E, Warn) ->
   lists:foldl(fun({Name, Arity}, Acc) ->
     case lists:member({Name, Arity}, Acc) of
       true ->
-        Warn andalso 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {duplicated_import, {Kind, Name, Arity}}),
+        Warn andalso 'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {duplicated_import, {Kind, Name, Arity}}),
         Acc;
       false ->
         [{Name, Arity} | Acc]
@@ -247,7 +245,7 @@ format_error({duplicated_import, {Option, Name, Arity}}) ->
 
 format_error({invalid_import, {Receiver, Name, Arity}}) ->
   io_lib:format("cannot import ~ts.~ts/~B because it is undefined or private",
-    [elixir_types_1_20_aliases:inspect(Receiver), Name, Arity]);
+    [elixir_types_aliases:inspect(Receiver), Name, Arity]);
 
 format_error({invalid_option, only, Value}) ->
   Message = "invalid :only option for import, expected value to be an atom :functions, :macros, :sigils"
@@ -260,14 +258,14 @@ format_error({invalid_option, except, Value}) ->
 
 format_error({special_form_conflict, {Receiver, Name, Arity}}) ->
   io_lib:format("cannot import ~ts.~ts/~B because it conflicts with Elixir special forms, the import has been discarded",
-    [elixir_types_1_20_aliases:inspect(Receiver), Name, Arity]);
+    [elixir_types_aliases:inspect(Receiver), Name, Arity]);
 
 format_error({no_macros, Module}) ->
-  io_lib:format("could not load macros from module ~ts", [elixir_types_1_20_aliases:inspect(Module)]);
+  io_lib:format("could not load macros from module ~ts", [elixir_types_aliases:inspect(Module)]);
 
 format_error({import_conflict, Receiver, {Name, Arity}}) ->
   io_lib:format("imported ~ts.~ts/~B conflicts with local function",
-    [elixir_types_1_20_aliases:inspect(Receiver), Name, Arity]).
+    [elixir_types_aliases:inspect(Receiver), Name, Arity]).
 
 %% LIST HELPERS
 

@@ -2,27 +2,27 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_map).
+-module(elixir_types_map).
 -export([expand_map/4, expand_struct/5, format_error/1, maybe_load_struct_info/4]).
--import('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport', [function_error/4, file_error/4, file_warn/4]).
--include("elixir_types_1_20.hrl").
+-import('Elixir.ElixirTypes.Vendored.CompilerSupport', [function_error/4, file_error/4, file_warn/4]).
+-include("elixir_types.hrl").
 
 expand_map(Meta, [{'|', UpdateMeta, [Left, Right]}], S, #{context := nil} = E) ->
-  {[ELeft | ERight], SE, EE} = elixir_types_1_20_expand:expand_args([Left | Right], S, E),
+  {[ELeft | ERight], SE, EE} = elixir_types_expand:expand_args([Left | Right], S, E),
   validate_kv(Meta, ERight, Right, E),
   {{'%{}', Meta, [{'|', UpdateMeta, [ELeft, ERight]}]}, SE, EE};
 expand_map(Meta, [{'|', _, [_, _]}] = Args, _S, #{context := Context, file := File}) ->
   file_error(Meta, File, ?MODULE, {update_syntax_in_wrong_context, Context, {'%{}', Meta, Args}});
 expand_map(Meta, Args, S, E) ->
-  {EArgs, SE, EE} = elixir_types_1_20_expand:expand_args(Args, S, E),
+  {EArgs, SE, EE} = elixir_types_expand:expand_args(Args, S, E),
   validate_kv(Meta, EArgs, Args, E),
   {{'%{}', Meta, EArgs}, SE, EE}.
 
 expand_struct(Meta, Left, {'%{}', MapMeta, MapArgs}, S, #{context := Context} = E) ->
   CleanMapArgs = delete_struct_key(Meta, MapArgs, E),
-  {[ELeft, ERight], SE, EE} = elixir_types_1_20_expand:expand_args([Left, {'%{}', MapMeta, CleanMapArgs}], S, E),
+  {[ELeft, ERight], SE, EE} = elixir_types_expand:expand_args([Left, {'%{}', MapMeta, CleanMapArgs}], S, E),
 
   case validate_struct(ELeft, Context) of
     true when is_atom(ELeft) ->
@@ -37,7 +37,7 @@ expand_struct(Meta, Left, {'%{}', MapMeta, MapArgs}, S, #{context := Context} = 
           Struct = load_struct(Meta, ELeft, Assocs, EE),
           Keys = ['__struct__'] ++ AssocKeys,
           WithoutKeys = lists:sort(maps:to_list(maps:without(Keys, Struct))),
-          StructAssocs = elixir_types_1_20_quote:escape(WithoutKeys, escape, false),
+          StructAssocs = elixir_types_quote:escape(WithoutKeys, escape, false),
           {{'%', Meta, [ELeft, {'%{}', MapMeta, StructAssocs ++ Assocs}]}, SE, EE};
 
         {'%{}', MapMeta, Assocs} ->
@@ -95,7 +95,7 @@ validate_not_repeated(Meta, Key, Used, E) ->
   case is_literal(Key) andalso Used of
     #{Key := true} ->
       case E of
-        #{context := match} -> function_error(Meta, ?key(E, file), ?MODULE, {repeated_key, Key});
+        #{context := match} -> function_error(Meta, E, ?MODULE, {repeated_key, Key});
         _ -> file_warn(Meta, ?key(E, file), ?MODULE, {repeated_key, Key})
       end,
       Used;
@@ -168,7 +168,7 @@ maybe_load_struct_info(Meta, Name, Mode, E) ->
 
 lookup_struct_info_from_data_tables(Module) ->
   try
-    {Set, _} = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':data_tables(Module),
+    {Set, _} = 'Elixir.ElixirTypes.Vendored.CompilerSupport':data_tables(Module),
     ets:lookup_element(Set, {elixir, struct}, 2)
   catch
     _:_ -> false
@@ -177,7 +177,7 @@ lookup_struct_info_from_data_tables(Module) ->
 load_struct(Meta, Name, Assocs, E) ->
   try
     case (in_context(Name, E) orelse is_compiling_struct(Meta, Name, hard, E)) andalso
-           'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':external_for(Meta, Name, '__struct__', 1, [def]) of
+           'Elixir.ElixirTypes.Vendored.CompilerSupport':external_for(Meta, Name, '__struct__', 1, [def]) of
       %% If I am accessing myself and there is no __struct__ function,
       %% don't invoke the fallback to avoid calling loaded code.
       false when ?key(E, module) =:= Name ->
@@ -221,16 +221,16 @@ load_struct(Meta, Name, Assocs, E) ->
 
     Kind:Reason ->
       Info = [{Name, '__struct__', 1, [{file, "expanding struct"}]},
-              elixir_types_1_20_utils:caller(?line(Meta), ?key(E, file), ?key(E, module), ?key(E, function))],
+              elixir_types_utils:caller(?line(Meta), ?key(E, file), ?key(E, module), ?key(E, function))],
       erlang:raise(Kind, Reason, Info)
   end.
 
 assert_and_trace_struct_assocs(Meta, Name, Assocs, E) ->
   Keys = [begin
-    is_atom(K) orelse function_error(Meta, E, ?MODULE, {invalid_key_for_struct, K}),
+    is_atom(K) orelse file_error(Meta, E, ?MODULE, {invalid_key_for_struct, K}),
     K
   end || {K, _} <- Assocs],
-  elixir_types_1_20_env:trace({struct_expansion, Meta, Name, Keys}, E),
+  elixir_types_env:trace({struct_expansion, Meta, Name, Keys}, E),
   Keys.
 
 is_compiling_struct(Meta, Name, Mode, E) ->
@@ -243,7 +243,7 @@ in_context(Name, E) ->
 
 wait_for_struct(Meta, Module, Mode, E) ->
   (erlang:get(elixir_compiler_info) /= undefined) andalso
-    ('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':ensure_compiled(Module, struct, Mode, elixir_types_1_20_utils:get_line(Meta, E)) =:= found).
+    ('Elixir.ElixirTypes.Vendored.CompilerSupport':ensure_compiled(Module, struct, Mode, elixir_types_utils:get_line(Meta, E)) =:= found).
 
 struct_undef(Name, E) ->
   case in_context(Name, E) andalso (?key(E, function) == nil) of
@@ -277,21 +277,21 @@ format_error({non_map_after_struct, Expr}) ->
   io_lib:format("expected struct to be followed by a map, got: ~ts",
                 ['Elixir.Macro':to_string(Expr)]);
 format_error({struct_name_mismatch, Module, StructName}) ->
-  Name = elixir_types_1_20_aliases:inspect(Module),
+  Name = elixir_types_aliases:inspect(Module),
   Message = "expected struct name returned by ~ts.__struct__/1 to be ~ts, got: ~ts",
-  io_lib:format(Message, [Name, Name, elixir_types_1_20_aliases:inspect(StructName)]);
+  io_lib:format(Message, [Name, Name, elixir_types_aliases:inspect(StructName)]);
 format_error({invalid_struct_return_value, Module, Value}) ->
   Message =
     "expected ~ts.__struct__/1 to return a map with a :__struct__ key that holds the "
     "name of the struct (atom), got: ~ts",
-  io_lib:format(Message, [elixir_types_1_20_aliases:inspect(Module), 'Elixir.Kernel':inspect(Value)]);
+  io_lib:format(Message, [elixir_types_aliases:inspect(Module), 'Elixir.Kernel':inspect(Value)]);
 format_error({inaccessible_struct, Module}) ->
   Message =
     "cannot access struct ~ts, the struct was not yet defined or the struct is "
     "being accessed in the same context that defines it",
-  io_lib:format(Message, [elixir_types_1_20_aliases:inspect(Module)]);
+  io_lib:format(Message, [elixir_types_aliases:inspect(Module)]);
 format_error({undefined_struct, Module}) ->
-  Name = elixir_types_1_20_aliases:inspect(Module),
+  Name = elixir_types_aliases:inspect(Module),
   io_lib:format(
     "~ts.__struct__/1 is undefined, cannot expand struct ~ts. "
     "Make sure the struct name is correct. If the struct name exists and is correct "
@@ -299,9 +299,9 @@ format_error({undefined_struct, Module}) ->
     [Name, Name]);
 format_error({unknown_key_for_struct, Module, Key}) ->
   io_lib:format("unknown key ~ts for struct ~ts",
-                ['Elixir.Macro':to_string(Key), elixir_types_1_20_aliases:inspect(Module)]);
+                ['Elixir.Macro':to_string(Key), elixir_types_aliases:inspect(Module)]);
 format_error({invalid_key_for_struct, Key}) ->
-  io_lib:format("invalid key ~ts for struct, struct keys must be atoms, got: ",
+  io_lib:format("invalid key for struct, struct keys must be literal atoms, got: ~ts",
                 ['Elixir.Macro':to_string(Key)]);
 format_error(ignored_struct_key_in_struct) ->
   "key :__struct__ is ignored when using structs".

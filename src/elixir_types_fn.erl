@@ -2,12 +2,12 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_fn).
+-module(elixir_types_fn).
 -export([capture/4, expand/4, format_error/1]).
--import('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport', [file_error/4]).
--include("elixir_types_1_20.hrl").
+-import('Elixir.ElixirTypes.Vendored.CompilerSupport', [file_error/4]).
+-include("elixir_types.hrl").
 
 %% Anonymous functions
 
@@ -17,12 +17,12 @@ expand(Meta, Clauses, S, E) when is_list(Clauses) ->
       true ->
         file_error(Meta, E, ?MODULE, defaults_in_args);
       false ->
-        SReset = elixir_types_1_20_env:reset_unused_vars(SA),
+        SReset = elixir_types_env:reset_unused_vars(SA),
 
         {EClause, SAcc, EAcc} =
-          elixir_types_1_20_clauses:clause(Meta, fn, fun elixir_types_1_20_clauses:head/4, Clause, SReset, E),
+          elixir_types_clauses:clause(Meta, fn, fun elixir_types_clauses:head/4, Clause, SReset, E),
 
-        {EClause, elixir_types_1_20_env:merge_and_check_unused_vars(SAcc, SA, EAcc)}
+        {EClause, elixir_types_env:merge_and_check_unused_vars(SAcc, SA, EAcc)}
     end
   end,
 
@@ -83,37 +83,65 @@ capture(Meta, Arg, _S, E) ->
 
 capture_import({Atom, ImportMeta, Args} = Expr, S, E, ArgsType) ->
   Res = ArgsType /= non_sequential andalso
-        elixir_types_1_20_dispatch:import_function(ImportMeta, Atom, length(Args), E),
+        elixir_types_dispatch:import_function(ImportMeta, Atom, length(Args), E),
   handle_capture(Res, ImportMeta, ImportMeta, Expr, S, E, ArgsType).
 
-capture_require({{'.', DotMeta, [Left, Right]}, RequireMeta, Args}, S, E, ArgsType) ->
+capture_require({{'.', DotMeta, [Left, Right]}, RequireMeta, Args} = Expr, S, E, ArgsType) ->
   case escape(Left, E, []) of
     {EscLeft, []} ->
-      {ELeft, SE, EE} = elixir_types_1_20_expand:expand(EscLeft, S, E),
+      %% The left side is evaluated inside the fn, if one is needed, so we
+      %% expand it within the fn clause scope and then decide if this is a
+      %% remote capture or a fn, without expanding it twice.
+      {FnMeta, ClauseMeta, EscArgs, Vars} = capture_args(RequireMeta, Expr, Args, E, ArgsType),
+      SC = elixir_types_env:reset_unused_vars(S),
+      {EVars, SH, EH} = elixir_types_clauses:head(ClauseMeta, Vars, SC, E),
+      {ELeft, SL, EL} = elixir_types_expand:expand(EscLeft, elixir_types_env:prepare_write(SH, EH), EH),
 
       case ELeft of
         _ when ArgsType /= arity -> ok;
         Atom when is_atom(Atom) -> ok;
         {Var, _, Ctx} when is_atom(Var), is_atom(Ctx) -> ok;
         %% TODO: Raise on Elixir v2.0
-        _ -> 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(RequireMeta, E, ?MODULE, {complex_module_capture, Left})
+        _ -> 'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(RequireMeta, E, ?MODULE, {complex_module_capture, Left})
       end,
 
       Res = ArgsType /= non_sequential andalso case ELeft of
         {Name, _, Context} when is_atom(Name), is_atom(Context) ->
           {remote, ELeft, Right, length(Args)};
         _ when is_atom(ELeft) ->
-          elixir_types_1_20_dispatch:require_function(RequireMeta, ELeft, Right, length(Args), EE);
+          elixir_types_dispatch:require_function(RequireMeta, ELeft, Right, length(Args), EL);
         _ ->
           false
       end,
 
-      Dot = {{'.', DotMeta, [ELeft, Right]}, RequireMeta, Args},
-      handle_capture(Res, RequireMeta, DotMeta, Dot, SE, EE, ArgsType);
+      case Res of
+        false ->
+          {ECall, SB, EB} = elixir_types_expand:expand_dot(ELeft, DotMeta, Right, ClauseMeta, EscArgs, SH, SL, EL),
+          #elixir_ex{version=Counter} = SF = elixir_types_env:merge_and_check_unused_vars(SB, S, EB),
+          Fn = {fn, [{version, Counter} | FnMeta], [{'->', ClauseMeta, [EVars, ECall]}]},
+          {expanded, Fn, SF#elixir_ex{version=Counter+1}, E};
+        _ ->
+          SE = elixir_types_env:merge_and_check_unused_vars(SL, S, EL),
+          {Res, RequireMeta, DotMeta, SE, E}
+      end;
 
     {EscLeft, Escaped} ->
       Dot = {{'.', DotMeta, [EscLeft, Right]}, RequireMeta, Args},
       capture_expr(RequireMeta, Dot, S, E, Escaped, ArgsType)
+  end.
+
+%% Escapes the arguments of a remote capture, returning
+%% the fn meta, the clause meta, the arguments and the vars.
+capture_args(Meta, Expr, Args, E, ArgsType) ->
+  case escape(Args, E, []) of
+    {_, []} when ArgsType == non_sequential ->
+      invalid_capture(Meta, Expr, E);
+    %% TODO: Remove this clause once we raise on complex module captures like &get_mod().fun/0
+    {EArgs, []} ->
+      Meta2 = lists:keydelete(no_parens, 1, Meta),
+      {Meta2, Meta2, EArgs, []};
+    {EArgs, EDict} ->
+      {[{capture, true} | Meta], Meta, EArgs, validate(Meta, EDict, 1, E)}
   end.
 
 handle_capture(false, Meta, _DotMeta, Expr, S, E, ArgsType) ->
@@ -127,11 +155,6 @@ capture_expr(Meta, Expr, S, E, Escaped, ArgsType) ->
   case escape(Expr, E, Escaped) of
     {_, []} when ArgsType == non_sequential ->
       invalid_capture(Meta, Expr, E);
-    %% TODO: Remove this clause once we raise on complex module captures like &get_mod().fun/0
-    {{{'.', _, [_, _]} = Dot, _, Args}, []} ->
-      Meta2 = lists:keydelete(no_parens, 1, Meta),
-      Fn = {fn, Meta2, [{'->', Meta2, [[], {Dot, Meta2, Args}]}]},
-      {expand, Fn, S, E};
     {EExpr, EDict} ->
       EVars = validate(Meta, EDict, 1, E),
       Fn = {fn, [{capture, true} | Meta], [{'->', Meta, [EVars, EExpr]}]},
@@ -156,7 +179,7 @@ escape({'&', Meta, [Pos]}, E, Dict) when is_integer(Pos), Pos > 0 ->
     {ok, Var} ->
       {Var, Dict};
     error ->
-      Next = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':next_counter(?key(E, module)),
+      Next = 'Elixir.ElixirTypes.Vendored.CompilerSupport':next_counter(?key(E, module)),
       Var = {'_&', [{counter, Next}, {capture, Pos} | Meta], elixir_fn},
       {Var, orddict:store(Pos, Var, Dict)}
   end;
@@ -192,7 +215,7 @@ check_sequential(_, _Int) -> non_sequential.
 handle_capture_possible_warning(Meta, DotMeta, Mod, Fun, Arity, E) ->
   case (Arity =:= 0) andalso (lists:keyfind(no_parens, 1, DotMeta) /= {no_parens, true}) of
     true ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {parens_remote_capture, Mod, Fun});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {parens_remote_capture, Mod, Fun});
 
     false -> ok
   end.

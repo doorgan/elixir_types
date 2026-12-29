@@ -11,12 +11,6 @@ defmodule ElixirTypes.CompilerTypes do
   @type descriptor :: term()
 
   @doc """
-  Return the vendored compiler version.
-  """
-  @spec snapshot() :: atom()
-  def snapshot, do: CompilerSnapshot.snapshot()
-
-  @doc """
   Infer all local definitions in compiler definition format.
 
   This is `Module.Types.infer/7` of the vendored checker.

@@ -2,22 +2,45 @@
 # SPDX-FileCopyrightText: 2021 The Elixir Team
 # SPDX-FileCopyrightText: 2012 Plataformatec
 #
-# Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+# Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
-defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
+defmodule ElixirTypes.Vendored.Module.Types.Of do
   # Typing functionality shared between Expr and Pattern.
-  # Generic AST and Enum helpers go to ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers.
+  # Generic AST and Enum helpers go to ElixirTypes.Vendored.Module.Types.Helpers.
   @moduledoc false
-  import ElixirTypes.Vendored.Elixir1_20.Module.Types.{Helpers, Descr}
+  import ElixirTypes.Vendored.Module.Types.{Helpers, Descr}
 
   @prefix quote(do: ...)
   @suffix quote(do: ...)
 
-  @integer_or_float union(integer(), float())
+  @integer_or_float opt_union(integer(), float())
   @integer integer()
   @float float()
   @binary binary()
   @bitstring bitstring()
+
+  @doc """
+  The recursive `unicode:chardata()` type, as declared by Erlang/OTP:
+
+      chardata() = charlist() | unicode_binary()
+      charlist() = maybe_improper_list(char() | unicode_binary() | charlist(),
+                                       unicode_binary() | [])
+
+  As a single equation, `char()` being `integer()`:
+
+      chardata = binary() or empty_list() or
+                   non_empty_list(integer() or chardata, binary() or empty_list())
+
+  """
+  def chardata() do
+    binary_or_empty = opt_union(binary(), empty_list())
+
+    recursive(:chardata, %{
+      chardata:
+        {:or, binary_or_empty,
+         {:non_empty_list, {:or, integer(), {:var, :chardata}}, binary_or_empty}}
+    })
+  end
 
   ## Variables
 
@@ -33,7 +56,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   @doc """
   Marks a variable with error.
 
-  This purposedly deletes all traces of the variable,
+  This purposely deletes all traces of the variable,
   as it is often invoked when the cause for error is elsewhere.
   """
   def error_var({_, meta, _}, context) do
@@ -82,13 +105,29 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   end
 
   @doc """
+  Tracks a variable as used by the current conditional.
+
+  Only variables defined before the conditional are tracked.
+  """
+  def conditional_var(version, context) do
+    case context.conditional_vars do
+      {pre_vars, cond_vars} when is_map_key(pre_vars, version) ->
+        %{context | conditional_vars: {pre_vars, Map.put(cond_vars, version, true)}}
+
+      _ ->
+        context
+    end
+  end
+
+  @doc """
   Refines a variable that already exists (in a body).
 
   This only happens if the var contains a gradual type,
   or if we are doing a guard analysis or occurrence typing.
-  Returns `true` if there was a refinement, `false` otherwise.
+  Returns the variable type and if there was a refinement.
   """
-  @skip_refinement_for [term(), dynamic()]
+  @dynamic dynamic()
+  @skip_refinement_for [term(), @dynamic]
   def refine_body_var(var_or_version, type, expr, stack, context)
 
   def refine_body_var({_, meta, _}, type, expr, stack, context) do
@@ -98,62 +137,94 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   def refine_body_var(version, type, expr, stack, context)
       when is_integer(version) or is_reference(version) do
     %{vars: %{^version => %{type: old_type, off_traces: off_traces} = data} = vars} = context
+    context = conditional_var(version, context)
 
-    context =
-      case context.conditional_vars do
-        %{} = conditional_vars ->
-          %{context | conditional_vars: Map.put(conditional_vars, version, true)}
-
-        nil ->
-          context
-      end
-
-    case context do
+    case stack do
       _ when type in @skip_refinement_for or is_map_key(data, :errored) ->
-        {old_type, context}
+        {old_type, false, context}
 
-      %{pattern_info: %{guard_context: guard_context}} ->
-        new_type = intersection(old_type, type)
+      # :throw_none is used to check if a guard may fail by
+      # throwing on any refinement, see ElixirTypes.Vendored.Module.Types.Pattern
+      %{reverse_arrow: reverse_arrow} when reverse_arrow not in [nil, :cache] ->
+        new_type = opt_intersection(old_type, type)
 
         case empty?(new_type) do
-          true when guard_context == :orelse ->
+          true when reverse_arrow == :throw_none ->
+            throw(:guard_fail)
+
+          true when reverse_arrow == :include_none ->
             data = %{
-              data
+              stale_data(data)
               | type: none(),
                 off_traces: new_trace(expr, none(), stack, off_traces)
             }
 
-            {none(), %{context | vars: %{vars | version => data}}}
+            {none(), true, %{context | vars: %{vars | version => data}}}
 
           false when new_type != old_type ->
+            if reverse_arrow == :throw_none, do: throw(:guard_fail)
+
             data = %{
-              data
+              stale_data(data)
               | type: new_type,
                 off_traces: new_trace(expr, new_type, stack, off_traces)
             }
 
-            {new_type, %{context | vars: %{vars | version => data}}}
+            {new_type, true, %{context | vars: %{vars | version => data}}}
 
           _ ->
-            {old_type, context}
+            {old_type, false, context}
         end
 
       _ ->
-        case gradual?(old_type) and compatible_intersection(old_type, type) do
+        # Refinements are intersections, so once a variable has been refined
+        # by a type, refining it again by the same type has no effect. This
+        # often happens when the variable is given to the same function several
+        # times and, while the result is the same, it may still grow its BDD.
+        refined = Map.get(data, :refined, [])
+
+        case gradual?(old_type) and type not in refined and
+               compatible_intersection(old_type, type) do
           {:ok, new_type} when new_type != old_type ->
             data = %{
-              data
+              Map.put(data, :refined, [type | refined])
               | type: new_type,
                 off_traces: new_trace(expr, new_type, stack, off_traces)
             }
 
-            {new_type, %{context | vars: %{vars | version => data}}}
+            {new_type, true, %{context | vars: %{vars | version => data}}}
 
           _ ->
-            {old_type, context}
+            {old_type, false, context}
         end
     end
   end
+
+  @doc """
+  Marks the variable as stale.
+
+  Variables are stale when their types change without propagating
+  the change to the variables bound by the same pattern, such as when
+  refining a variable in a guard or in a condition. Stale variables
+  propagate their whole types, instead of their refinements, the next
+  time they change. See `ElixirTypes.Vendored.Module.Types.Pattern.of_changed/3`.
+  """
+  def stale_var(version, context) do
+    update_in(context.vars[version], &stale_data/1)
+  end
+
+  defp stale_data(%{deps: deps} = data) when deps == %{}, do: data
+  defp stale_data(data), do: Map.put(data, :stale, true)
+
+  @doc """
+  Returns the type a body refinement intersected the variable with.
+
+  Body refinements of gradual variables keep their static part as is
+  and intersect their dynamic part with the upper bound of the given
+  type (see `compatible_intersection/2`), which is what we return.
+  """
+  def body_refinement(new_type, type),
+    do: opt_union(dynamic(upper_bound(type)), lower_bound(new_type))
 
   @doc """
   Refines the type of a variable.
@@ -173,19 +244,15 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
         {:ok, error_type(), context}
 
       %{^version => %{type: old_type, off_traces: off_traces} = data} = vars ->
-        new_type = intersection(type, old_type)
-
-        data = %{
-          data
-          | type: new_type,
-            off_traces: new_trace(expr, type, stack, off_traces)
-        }
+        new_type = opt_intersection(type, old_type)
+        off_traces = new_trace(expr, type, stack, off_traces)
 
         if empty?(new_type) do
-          data = Map.put(%{data | type: error_type()}, :errored, true)
+          data = Map.put(%{data | type: error_type(), off_traces: off_traces}, :errored, true)
           context = %{context | vars: %{vars | version => data}}
           {:error, old_type, context}
         else
+          data = %{data | type: new_type, off_traces: off_traces}
           context = %{context | vars: %{vars | version => data}}
           {:ok, new_type, context}
         end
@@ -201,15 +268,16 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   @doc """
   Preserves `context` in first argument while
   resetting it to the vars in the second argument.
+
+  Conditional variables are kept, as they track the variables
+  used by the conditional, including the ones used by clauses.
+  Since they are always defined before the conditional, they
+  are still available after the reset.
   """
-  def reset_vars(context, %{
-        subpatterns: subpatterns,
-        vars: vars,
-        conditional_vars: conditional_vars
-      }) do
+  def reset_vars(context, %{subpatterns: subpatterns, vars: vars}) do
     # ElixirTypes: report the variables of the scope being left.
-    ElixirTypes.Vendored.Elixir1_20.CompilerSupport.observe_vars(context.vars)
-    %{context | subpatterns: subpatterns, vars: vars, conditional_vars: conditional_vars}
+    ElixirTypes.Vendored.CompilerSupport.observe_vars(context.vars)
+    %{context | subpatterns: subpatterns, vars: vars}
   end
 
   @doc """
@@ -227,8 +295,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
     {vars_conds, {acc, context}} =
       Enum.map_reduce(args, {acc, context}, fn arg, {acc, context} ->
-        {acc, context} = fun.(arg, acc, %{context | vars: vars, conditional_vars: %{}})
-        %{vars: vars, conditional_vars: cond_vars} = context
+        context = %{context | vars: vars, conditional_vars: {vars, %{}}}
+        {acc, context} = fun.(arg, acc, context)
+        %{vars: vars, conditional_vars: {_, cond_vars}} = context
         {{vars, cond_vars}, {acc, context}}
       end)
 
@@ -237,29 +306,75 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   end
 
   @doc """
-  Reduces conditional variables collected separately.
+  Merges the variables used by a nested conditional into the current one.
   """
-  def reduce_conditional_vars([{vars, cond} | vars_conds], expr, stack, context) do
-    %{vars: pre_vars} = context
-
-    Enum.reduce(Map.keys(cond), context, fn version, context ->
-      if is_map_key(pre_vars, version) and
-           Enum.all?(vars_conds, fn {_vars, cond} -> is_map_key(cond, version) end) do
-        %{^version => %{type: type}} = vars
-
-        type =
-          Enum.reduce(vars_conds, type, fn {vars, _cond}, acc ->
-            %{^version => %{type: type}} = vars
-            union(acc, type)
+  def merge_conditional_vars(used, context) do
+    case context.conditional_vars do
+      {pre_vars, cond_vars} ->
+        cond_vars =
+          Enum.reduce(used, cond_vars, fn {version, _}, acc ->
+            if is_map_key(pre_vars, version), do: Map.put(acc, version, true), else: acc
           end)
 
-        {_, context} = refine_body_var(version, type, expr, stack, context)
+        %{context | conditional_vars: {pre_vars, cond_vars}}
+
+      nil ->
         context
-      else
-        context
+    end
+  end
+
+  @doc """
+  Reduces conditional variables collected separately.
+
+  All variables used by any branch are used by the current conditional.
+  A variable is refined to the union of its types across all branches,
+  as long as all branches use it. If a branch did not change the variable
+  (or its type is `dynamic()`, which is what some conditionals start with),
+  the union cannot refine it, so we skip it.
+  """
+  def reduce_conditional_vars([{_vars, cond} | _] = vars_conds, expr, stack, context) do
+    %{vars: context_vars} = context
+    context = Enum.reduce(vars_conds, context, &merge_conditional_vars(elem(&1, 1), &2))
+
+    Enum.reduce(Map.keys(cond), context, fn version, context ->
+      %{^version => %{type: context_type}} = context_vars
+
+      case conditional_type(vars_conds, version, context_type, none()) do
+        :error ->
+          context
+
+        type ->
+          {new_type, refined?, context} = refine_body_var(version, type, expr, stack, context)
+
+          # Propagate the refinement to variables bound by the same pattern
+          if refined? and context.vars[version].deps != %{} and
+               stack.reverse_arrow in [nil, :cache] do
+            refinement = body_refinement(new_type, type)
+
+            ElixirTypes.Vendored.Module.Types.Pattern.of_changed(
+              [{version, refinement}],
+              stack,
+              context
+            )
+          else
+            context
+          end
       end
     end)
   end
+
+  defp conditional_type([{vars, cond} | vars_conds], version, context_type, acc) do
+    case vars do
+      %{^version => %{type: type}}
+      when is_map_key(cond, version) and type != context_type and type != @dynamic ->
+        conditional_type(vars_conds, version, context_type, opt_union(acc, type))
+
+      _ ->
+        :error
+    end
+  end
+
+  defp conditional_type([], _version, _context_type, acc), do: acc
 
   ## Implementations
 
@@ -269,8 +384,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
     {Float, float()},
     {Function, fun()},
     {Integer, integer()},
-    {List, union(empty_list(), non_empty_list(term(), term()))},
-    {Map, open_map(__struct__: if_set(negation(atom())))},
+    {List, opt_union(empty_list(), non_empty_list(term(), term()))},
+    {Map,
+     open_map(__struct__: {ElixirTypes.Vendored.Module.Types.Descr.opt_negation(atom()), true})},
     {Port, port()},
     {PID, pid()},
     {Reference, reference()},
@@ -296,10 +412,14 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
     # so we need to deal with such cases accordingly.
     # TODO: Assume implementation is available on Elixir v2.0.
     # A warning is emitted since v1.19+.
-    if info = mode == :closed && Code.ensure_loaded?(struct) && struct.__info__(:struct) do
+    info =
+      mode == :closed and Code.ensure_loaded?(struct) and
+        function_exported?(struct, :__info__, 1) and struct.__info__(:struct)
+
+    if info do
       struct_type(struct, info)
     else
-      open_map(__struct__: atom([struct]))
+      open_map(__struct__: {atom([struct]), false})
     end
   end
 
@@ -324,14 +444,44 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   def closed_map(pairs, expected, stack, context, of_fun) do
     {pairs_types, context} = pairs(pairs, expected, stack, context, of_fun)
 
-    {dynamic?, domain, single, multiple} =
-      Enum.reduce(pairs_types, {false, [], [], []}, fn
-        {pos_neg_domain, dynamic_pair?, value_type}, {dynamic?, domain, single, multiple} ->
+    # We traverse the keys in order, as later keys override previous ones.
+    # `atom_type` is the union of all values written to domain keys that
+    # include atoms, as any atom key that is not a field may hold them.
+    {dynamic?, domain, _atom_type, fields} =
+      Enum.reduce(pairs_types, {false, [], none(), %{}}, fn
+        {pos_neg_domain, dynamic_pair?, value_type}, {dynamic?, domain, atom_type, fields} ->
           dynamic? = dynamic? or dynamic_pair?
 
           case pos_neg_domain do
+            # A single atom key is always set, overriding previous values.
+            {[key], [], []} ->
+              {dynamic?, domain, atom_type, Map.put(fields, key, {value_type, false})}
+
+            # If the key is one of several atoms (or other domain keys),
+            # each atom may be set, so they all become optional:
+            #
+            #     %{foo_or_bar => :baz}
+            #     #=> %{foo: if_set(:baz), bar: if_set(:baz)}
+            #
+            #     %{foo_or_integer => :baz}
+            #     #=> %{integer() => :baz, foo: if_set(:baz)}
+            #
+            {[_ | _] = pos, [], domain_keys} ->
+              fields =
+                Enum.reduce(pos, fields, fn key, fields ->
+                  case fields do
+                    %{^key => {old_type, optional?}} ->
+                      Map.put(fields, key, {opt_union(old_type, value_type), optional?})
+
+                    %{} ->
+                      Map.put(fields, key, {opt_union(atom_type, value_type), true})
+                  end
+                end)
+
+              {dynamic?, add_domain(domain, domain_keys, value_type), atom_type, fields}
+
             # If atom is included in domain keys, it unions all previous
-            # single and multiple, except the ones negated:
+            # fields, except the ones negated:
             #
             #     %{foo: :bar, term() => :baz}
             #     #=> %{foo: :bar or :baz, term() => :baz}
@@ -339,85 +489,44 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
             #     %{foo: :bar, not :foo => :baz}
             #     #=> %{foo: :bar, term() => :baz}
             #
-            # In case the negated term does not appear, we set it to none():
-            #
-            #     %{foo: :bar, term() => :baz}
-            #     #=> %{term() => :baz, foo: :bar or :baz}
+            # In case the negated term does not appear, it is either not set
+            # or set by a previous key that may be an atom:
             #
             #     %{not :foo => :baz}
-            #     #=> %{term() => :baz, foo: none()}
+            #     #=> %{term() => :baz, foo: not_set()}
             #
-            # In case we are dealing with multiple keys, we always merge the
-            # domain. A more precise approach would be to postpone doing so
-            # until the cartesian map is distributed but those should be very
-            # uncommon.
+            #     %{term() => :bar, not :foo => :baz}
+            #     #=> %{term() => :bar or :baz, foo: if_set(:bar)}
+            #
             {[], negs, domain_keys} ->
+              domain = add_domain(domain, domain_keys, value_type)
+
               if :atom in domain_keys do
-                {single, multiple} = union_negated(negs, value_type, single, multiple)
-                {dynamic?, [{domain_keys, value_type} | domain], single, multiple}
+                fields =
+                  Map.new(fields, fn {key, {old_type, optional?}} = pair ->
+                    if key in negs,
+                      do: pair,
+                      else: {key, {opt_union(old_type, value_type), optional?}}
+                  end)
+
+                fields =
+                  Enum.reduce(negs, fields, fn key, fields ->
+                    Map.put_new(fields, key, {atom_type, true})
+                  end)
+
+                {dynamic?, domain, opt_union(atom_type, value_type), fields}
               else
-                {dynamic?, [{domain_keys, value_type} | domain], single, multiple}
-              end
-
-            {pos, [], domain_keys} ->
-              domain =
-                case domain_keys do
-                  [] -> domain
-                  _ -> [{domain_keys, value_type} | domain]
-                end
-
-              case pos do
-                # Because a multiple key may override single keys, we can only
-                # collect single keys while there are no multiples.
-                [key] when multiple == [] ->
-                  {dynamic?, domain, [{key, value_type} | single], multiple}
-
-                _ ->
-                  {dynamic?, domain, single, [{pos, value_type} | multiple]}
+                {dynamic?, domain, atom_type, fields}
               end
           end
       end)
 
-    non_multiple = Enum.reverse(single, domain)
-
-    map =
-      case Enum.reverse(multiple) do
-        [] ->
-          closed_map(non_multiple)
-
-        [{keys, type} | tail] ->
-          for key <- keys, t <- cartesian_map(tail) do
-            closed_map(non_multiple ++ [{key, type} | t])
-          end
-          |> Enum.reduce(&union/2)
-      end
-
+    map = closed_map(domain ++ Map.to_list(fields))
     {if(dynamic?, do: dynamic(map), else: map), context}
   end
 
-  defp union_negated([], new_type, single, multiple) do
-    single = Enum.map(single, fn {key, old_type} -> {key, union(old_type, new_type)} end)
-    multiple = Enum.map(multiple, fn {keys, old_type} -> {keys, union(old_type, new_type)} end)
-    {single, multiple}
-  end
-
-  defp union_negated(negated, new_type, single, multiple) do
-    {single, matched} =
-      Enum.map_reduce(single, [], fn {key, old_type}, matched ->
-        if key in negated do
-          {{key, old_type}, [key | matched]}
-        else
-          {{key, union(old_type, new_type)}, matched}
-        end
-      end)
-
-    multiple =
-      Enum.map(multiple, fn {keys, old_type} ->
-        {keys, union(old_type, new_type)}
-      end)
-
-    {Enum.map(negated -- matched, fn key -> {key, not_set()} end) ++ single, multiple}
-  end
+  defp add_domain(domain, [], _value_type), do: domain
+  defp add_domain(domain, domain_keys, value_type), do: [{domain_keys, value_type} | domain]
 
   defp pairs(pairs, expected, stack, context, of_fun) do
     Enum.map_reduce(pairs, context, fn {key, value}, context ->
@@ -425,7 +534,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
       expected_value_type =
         with {[key], [], []} <- pos_neg_domain,
-             {_, expected_value_type} <- map_fetch_key(expected, key) do
+             {_optional?, expected_value_type} <- map_fetch_key(expected, key) do
           expected_value_type
         else
           _ -> term()
@@ -445,23 +554,13 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
     domain_keys = to_domain_keys(key_type)
 
     pos_neg_domain =
-      case atom_fetch(key_type) do
+      case atom_fetch(dynamic(key_type)) do
         {:finite, list} -> {list, [], List.delete(domain_keys, :atom)}
         {:infinite, list} -> {[], list, domain_keys}
         :error -> {[], [], domain_keys}
       end
 
     {pos_neg_domain, gradual?(key_type), context}
-  end
-
-  defp cartesian_map(lists) do
-    case lists do
-      [] ->
-        [[]]
-
-      [{keys, type} | tail] ->
-        for key <- keys, t <- cartesian_map(tail), do: [{key, type} | t]
-    end
   end
 
   @doc """
@@ -472,35 +571,35 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   # TODO: Type check the fields match the struct
   def struct_instance(struct, args, expected, meta, stack, context, of_fun)
       when is_atom(struct) do
-    {info, context} = struct_info(struct, :expr, meta, stack, context)
+    {info, context} = struct_info(struct, :expr, meta, stack, context, true)
 
     if is_nil(info) do
-      raise "expected #{inspect(struct)} to return struct metadata, but got none"
+      {dynamic(), context}
+    else
+      # The compiler has already checked the keys are atoms and which ones are required.
+      {args_types, context} =
+        Enum.map_reduce(args, context, fn {key, value}, context when is_atom(key) ->
+          value_type =
+            case map_fetch_key(expected, key) do
+              {_optional?, expected_value_type} -> expected_value_type
+              _ -> term()
+            end
+
+          {type, context} = of_fun.(value, value_type, stack, context)
+          {{key, {type, false}}, context}
+        end)
+
+      {closed_map([__struct__: {atom([struct]), false}] ++ args_types), context}
     end
-
-    # The compiler has already checked the keys are atoms and which ones are required.
-    {args_types, context} =
-      Enum.map_reduce(args, context, fn {key, value}, context when is_atom(key) ->
-        value_type =
-          case map_fetch_key(expected, key) do
-            {_, expected_value_type} -> expected_value_type
-            _ -> term()
-          end
-
-        {type, context} = of_fun.(value, value_type, stack, context)
-        {{key, type}, context}
-      end)
-
-    {closed_map([{:__struct__, atom([struct])} | args_types]), context}
   end
 
   @doc """
   Returns `__info__(:struct)` information about a struct.
   """
-  def struct_info(struct, kind, meta, stack, context) do
+  def struct_info(struct, kind, meta, stack, context, must_exist? \\ false) do
     case stack.no_warn_undefined do
       %Macro.Env{} = env ->
-        case :elixir_types_1_20_map.maybe_load_struct_info(
+        case :elixir_types_map.maybe_load_struct_info(
                meta,
                struct,
                :soft,
@@ -517,7 +616,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
         if info do
           {_, context} =
-            ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply.signature(
+            ElixirTypes.Vendored.Module.Types.Apply.signature(
               struct,
               :__struct__,
               0,
@@ -528,7 +627,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
           {info, context}
         else
-          error = {:unknown_struct, kind, struct}
+          error = {:unknown_struct, kind, struct, must_exist?}
           {nil, error(error, meta, stack, context)}
         end
     end
@@ -541,9 +640,16 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   # we introduce typed structs. They are only used by exceptions.
   def struct_type(struct, info, args_types \\ []) do
     term = dynamic()
-    pairs = for %{field: field} <- info, do: {field, term}
-    pairs = [{:__struct__, atom([struct])} | pairs]
-    pairs = if args_types == [], do: pairs, else: pairs ++ args_types
+    pairs = for %{field: field} <- info, do: {field, {term, false}}
+    pairs = [{:__struct__, {atom([struct]), false}} | pairs]
+
+    pairs =
+      if args_types == [] do
+        pairs
+      else
+        pairs ++ args_types
+      end
+
     closed_map(pairs)
   end
 
@@ -564,29 +670,34 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   based on the position of the expression within the binary.
   """
   def bitstring([], _kind, _stack, context) do
-    {binary(), context}
+    {binary(), false, context}
   end
 
   def bitstring([head], kind, stack, context) do
-    {alignment, context} = bitstring_segment(head, kind, [head], stack, context)
-    {alignment_to_type(alignment), context}
+    {alignment, fail?, context} = bitstring_segment(head, kind, [head], stack, context)
+    {alignment_to_type(alignment), fail?, context}
   end
 
   def bitstring([head | tail], kind, stack, context) do
-    {alignment, context} = bitstring_segment(head, kind, [head, @suffix], stack, context)
-    bitstring_tail(tail, alignment, kind, stack, context)
+    {alignment, fail?, context} =
+      bitstring_segment(head, kind, [head, @suffix], stack, context)
+
+    bitstring_tail(tail, alignment, fail?, kind, stack, context)
   end
 
-  defp bitstring_tail([last], alignment, kind, stack, context) do
-    {seg_alignment, context} = bitstring_segment(last, kind, [@prefix, last], stack, context)
-    {alignment_to_type(alignment(seg_alignment, alignment)), context}
+  defp bitstring_tail([last], alignment, fail?, kind, stack, context) do
+    {seg_alignment, seg_fail?, context} =
+      bitstring_segment(last, kind, [@prefix, last], stack, context)
+
+    {alignment_to_type(alignment(seg_alignment, alignment)), fail? or seg_fail?, context}
   end
 
-  defp bitstring_tail([head | tail], alignment, kind, stack, context) do
-    {seg_alignment, context} =
+  defp bitstring_tail([head | tail], alignment, fail?, kind, stack, context) do
+    {seg_alignment, seg_fail?, context} =
       bitstring_segment(head, kind, [@prefix, head, @suffix], stack, context)
 
-    bitstring_tail(tail, alignment(seg_alignment, alignment), kind, stack, context)
+    alignment = alignment(seg_alignment, alignment)
+    bitstring_tail(tail, alignment, fail? or seg_fail?, kind, stack, context)
   end
 
   defp alignment(left, right) when is_integer(left) and is_integer(right), do: left + right
@@ -600,27 +711,31 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
   # so we just check the size.
   defp bitstring_segment({:"::", _meta, [left, right]}, kind, _args, stack, context)
        when is_binary(left) or is_number(left) do
-    {_type, alignment_type} = specifier_type(kind, right)
+    {_type, alignment_type, fail} = specifier_type(kind, right)
     {alignment_value, context} = specifier_size(kind, right, stack, {:default, context})
+    fail? = segment_fail?(fail, left, alignment_value)
 
     # We don't need to check for bitstrings because the left side
     # is either a binary (aligned), float (aligned), or integer
     # (which we check below).
     if alignment_type == :integer and alignment_value != :default do
-      {alignment_value, context}
+      {alignment_value, fail?, context}
     else
-      {0, context}
+      {0, fail?, context}
     end
   end
 
   defp bitstring_segment({:"::", meta, [left, right]}, kind, args, stack, context) do
-    {type, alignment_type} = specifier_type(kind, right)
+    {type, alignment_type, fail} = specifier_type(kind, right)
     expr = {:<<>>, meta, args}
 
     {actual, context} =
       case kind do
         :match ->
-          ElixirTypes.Vendored.Elixir1_20.Module.Types.Pattern.of_match_var(
+          # Variables bound in bitstring patterns are only dynamic outside of static mode
+          type = if stack.mode == :static, do: type, else: dynamic(type)
+
+          ElixirTypes.Vendored.Module.Types.Pattern.of_match_var(
             left,
             type,
             expr,
@@ -629,7 +744,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
           )
 
         :guard ->
-          ElixirTypes.Vendored.Elixir1_20.Module.Types.Pattern.of_guard(
+          ElixirTypes.Vendored.Module.Types.Pattern.of_guard(
             left,
             type,
             expr,
@@ -640,7 +755,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
         :expr ->
           left = annotate_interpolation(left, right)
 
-          ElixirTypes.Vendored.Elixir1_20.Module.Types.Expr.of_expr(
+          ElixirTypes.Vendored.Module.Types.Expr.of_expr(
             left,
             type,
             expr,
@@ -651,27 +766,43 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
     if compatible?(actual, type) do
       {alignment_value, context} = specifier_size(kind, right, stack, {:default, context})
+      fail? = segment_fail?(fail, left, alignment_value)
 
       case alignment_type do
         :aligned ->
-          {0, context}
+          {0, fail?, context}
 
         :integer when alignment_value == :default ->
-          {0, context}
+          {0, fail?, context}
 
         # There is no size, so the alignment depends on the type.
         # If the type is exclusively a binary, then it is aligned.
         :bitstring when alignment_value == :default ->
-          if bitstring_no_binary_type?(actual), do: {:unknown, context}, else: {0, context}
+          if bitstring_no_binary_type?(actual),
+            do: {:unknown, fail?, context},
+            else: {0, fail?, context}
 
         _ ->
-          {alignment_value, context}
+          {alignment_value, fail?, context}
       end
     else
       error = {:badbinary, kind, meta, expr, type, actual, context}
-      {:unknown, error(error, meta, stack, context)}
+      {:unknown, true, error(error, meta, stack, context)}
     end
   end
+
+  # Building a segment may fail depending on its value, even if it has the
+  # correct type, when its size is not a literal (it may be negative), when
+  # it is a binary/bitstring with a size or unit (the value may not fit),
+  # a float (integers may be too large), or a utf8/16/32 (the value may not
+  # be a valid codepoint).
+  defp segment_fail?(_fail, _left, :unknown), do: true
+  defp segment_fail?(:none, _left, _alignment_value), do: false
+  defp segment_fail?(:float, left, _alignment_value), do: not is_float(left)
+  defp segment_fail?(:sized, _left, alignment_value), do: alignment_value != :default
+
+  defp segment_fail?(:utf, left, _alignment_value),
+    do: not (is_binary(left) or left in 0..0xD7FF//1 or left in 0xE000..0x10FFFF//1)
 
   defp annotate_interpolation(
          {{:., _, [String.Chars, :to_string]} = dot, meta, [arg]},
@@ -684,21 +815,23 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
     left
   end
 
+  # Returns the type of the segment value, its alignment, and when
+  # building the segment may fail depending on values (see segment_fail?/3)
   defp specifier_type(kind, {:-, _, [left, _right]}), do: specifier_type(kind, left)
-  defp specifier_type(:match, {:utf8, _, _}), do: {@integer, :aligned}
-  defp specifier_type(:match, {:utf16, _, _}), do: {@integer, :aligned}
-  defp specifier_type(:match, {:utf32, _, _}), do: {@integer, :aligned}
-  defp specifier_type(:match, {:float, _, _}), do: {@float, :aligned}
-  defp specifier_type(_kind, {:float, _, _}), do: {@integer_or_float, :aligned}
-  defp specifier_type(_kind, {:utf8, _, _}), do: {@integer, :aligned}
-  defp specifier_type(_kind, {:utf16, _, _}), do: {@integer, :aligned}
-  defp specifier_type(_kind, {:utf32, _, _}), do: {@integer, :aligned}
-  defp specifier_type(_kind, {:integer, _, _}), do: {@integer, :integer}
-  defp specifier_type(_kind, {:bits, _, _}), do: {@bitstring, :bitstring}
-  defp specifier_type(_kind, {:bitstring, _, _}), do: {@bitstring, :bitstring}
-  defp specifier_type(_kind, {:bytes, _, _}), do: {@binary, :aligned}
-  defp specifier_type(_kind, {:binary, _, _}), do: {@binary, :aligned}
-  defp specifier_type(_kind, _specifier), do: {@integer, :integer}
+  defp specifier_type(:match, {:utf8, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(:match, {:utf16, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(:match, {:utf32, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(:match, {:float, _, _}), do: {@float, :aligned, :float}
+  defp specifier_type(_kind, {:float, _, _}), do: {@integer_or_float, :aligned, :float}
+  defp specifier_type(_kind, {:utf8, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(_kind, {:utf16, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(_kind, {:utf32, _, _}), do: {@integer, :aligned, :utf}
+  defp specifier_type(_kind, {:integer, _, _}), do: {@integer, :integer, :none}
+  defp specifier_type(_kind, {:bits, _, _}), do: {@bitstring, :bitstring, :sized}
+  defp specifier_type(_kind, {:bitstring, _, _}), do: {@bitstring, :bitstring, :sized}
+  defp specifier_type(_kind, {:bytes, _, _}), do: {@binary, :aligned, :sized}
+  defp specifier_type(_kind, {:binary, _, _}), do: {@binary, :aligned, :sized}
+  defp specifier_type(_kind, _specifier), do: {@integer, :integer, :none}
 
   defp specifier_size(kind, {:-, _, [left, right]}, stack, align_context) do
     specifier_size(kind, right, stack, specifier_size(kind, left, stack, align_context))
@@ -712,7 +845,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
   defp specifier_size(:expr, {:size, _, [arg]} = expr, stack, {_, context}) do
     {actual, context} =
-      ElixirTypes.Vendored.Elixir1_20.Module.Types.Expr.of_expr(
+      ElixirTypes.Vendored.Module.Types.Expr.of_expr(
         arg,
         integer(),
         expr,
@@ -725,7 +858,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
 
   defp specifier_size(_match_or_guard, {:size, _, [arg]} = expr, stack, {_, context}) do
     {actual, context} =
-      ElixirTypes.Vendored.Elixir1_20.Module.Types.Pattern.of_guard(
+      ElixirTypes.Vendored.Module.Types.Pattern.of_guard(
         arg,
         integer(),
         expr,
@@ -886,7 +1019,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
       span:
         expr
         |> get_meta()
-        |> :elixir_types_1_20_env.calculate_span(key)
+        |> :elixir_types_env.calculate_span(key)
         |> Keyword.get(:span),
       message:
         IO.iodata_to_binary([
@@ -904,19 +1037,26 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Of do
     }
   end
 
-  def format_diagnostic({:unknown_struct, kind, module}) do
-    message =
-      if Code.ensure_loaded?(module) do
-        "struct #{inspect(module)} is undefined (there is such module but it does not define a struct)"
-      else
-        "struct #{inspect(module)} is undefined " <>
-          "(module #{inspect(module)} is not available or is yet to be defined)"
+  def format_diagnostic({:unknown_struct, kind, module, must_exist?}) do
+    detail =
+      case {Code.ensure_loaded?(module), must_exist?} do
+        {true, false} ->
+          "there is such module but it does not define a struct"
+
+        {false, false} ->
+          "module #{inspect(module)} is not available or is yet to be defined"
+
+        {true, true} ->
+          "the module may have been redefined as it no longer defines a struct"
+
+        {false, true} ->
+          "the module was also only available but may have been removed during compilation"
       end
 
     %{
-      message: message,
+      message: "struct #{inspect(module)} is undefined (#{detail})",
       group: true,
-      severity: if(kind == :pattern, do: :error, else: :warning)
+      severity: if(kind == :pattern or must_exist?, do: :error, else: :warning)
     }
   end
 

@@ -2,15 +2,18 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
 -define(key(M, K), map_get(K, M)).
 -define(ann(Meta), elixir_erl:get_ann(Meta)).
--define(line(Meta), elixir_types_1_20_utils:get_line(Meta)).
--define(generated(Meta), elixir_types_1_20_utils:generated(Meta)).
+-define(line(Meta), elixir_types_utils:get_line(Meta)).
+-define(generated(Meta), elixir_types_utils:generated(Meta)).
 -define(var_context, ?MODULE).
 -define(remote(Ann, Module, Function, Args), {call, Ann, {remote, Ann, {atom, Ann, Module}, {atom, Ann, Function}}, Args}).
--define(tracker, 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport').
+-define(tracker, 'Elixir.ElixirTypes.Vendored.CompilerSupport').
+-define(is_env_macro(Name), ((Name) =:= '__MODULE__' orelse (Name) =:= '__DIR__' orelse
+                            (Name) =:= '__ENV__' orelse (Name) =:= '__CALLER__' orelse
+                            (Name) =:= '__STACKTRACE__')).
 
 -record(elixir_ex, {
   %% Stores that the function will fail, which can be used
@@ -23,6 +26,7 @@
   %%
   %%   * {Read, Cycle :: #{}, Meta :: Counter | {bitsize, Original}}
   %%   * pin
+  %%   * head_guard
   %%   * none.
   %%
   %% The cycle is used to detect cyclic dependencies between
@@ -54,7 +58,7 @@
 }).
 
 -record(elixir_erl, {
-  %% Can be match, guards or nil
+  %% Can be match, guard or nil
   context=nil,
   %% Extra information about the context, like pin_guard and map_key
   extra=nil,
@@ -82,6 +86,7 @@
   identifier_tokenizer=elixir_tokenizer,
   ascii_identifiers_only=true,
   indentation=0,
+  max_integer_bytes=system_limit,
   column=1,
   mismatch_hints=[],
   warnings=[]

@@ -8,20 +8,27 @@ Apache License 2.0.
 Copyright 2021 The Elixir Team.
 Copyright 2012 Plataformatec.
 
-The files under lib/elixir_types/vendor/elixir_1_20/module are the type
-checker of Elixir v1.20.0, from lib/elixir/lib/module/types.ex and
-lib/elixir/lib/module/types. They differ from Elixir v1.20.0 in these ways:
+The vendored files come from Elixir at commit
+6459f250435cf156156fbc09abf4bfcaa13dc8a5 (1.22.0-dev).
 
-* Modules live under the ElixirTypes.Vendored.Elixir1_20 namespace.
+The files under lib/elixir_types/vendor/module are the type checker of
+Elixir, from lib/elixir/lib/module/types.ex and lib/elixir/lib/module/types.
+They differ from Elixir in these ways:
+
+* Modules live under the ElixirTypes.Vendored namespace.
 * Calls to :elixir_env, :elixir_map and :elixir_rewrite go to the vendored
   modules under src.
-* Calls to other compiler services, and calls to functions that Elixir
-  versions before 1.20 do not have, go through
-  ElixirTypes.Vendored.Elixir1_20.CompilerSupport.
+* Calls to other compiler services, and calls to functions that older Elixir
+  versions lack, go through ElixirTypes.Vendored.CompilerSupport.
 * Types are printed with Code.quoted_to_algebra/2 in place of
   Code.Formatter.to_algebra/1.
-* Module.Types does not read the infer_signatures compiler option. It
-  always infers signatures.
+* Module.Types.Descr builds the segments of an alias with String.to_atom/1
+  in place of String.to_unsafe_atom/1.
+* Module.Types always infers signatures. Elixir reads the infer_signatures
+  compiler option first.
+* Module.Types.impl_for/2 takes the struct of a protocol implementation from
+  the compiled module. Elixir takes it from the module under compilation
+  when there is one.
 * Module.Types.Of.reset_vars/2 reports the variables of the scope it leaves
   to CompilerSupport.observe_vars/1. The report does not change any type.
 * Module.Types has an "ElixirTypes additions" section with infer_module/6
@@ -30,21 +37,21 @@ lib/elixir/lib/module/types. They differ from Elixir v1.20.0 in these ways:
 * The files are formatted again with mix format, because the longer module
   names move lines over the line length.
 
-The files under src are the expander of Elixir v1.20.0, from
-lib/elixir/src: elixir.hrl and the modules elixir_aliases, elixir_bitstring,
-elixir_clauses, elixir_dispatch, elixir_env, elixir_expand, elixir_fn,
-elixir_import, elixir_map, elixir_quote, elixir_rewrite and elixir_utils.
-They differ from Elixir v1.20.0 in these ways:
+The files under src are the expander of Elixir, from lib/elixir/src:
+elixir.hrl and the modules elixir_aliases, elixir_bitstring, elixir_clauses,
+elixir_dispatch, elixir_env, elixir_expand, elixir_fn, elixir_import,
+elixir_map, elixir_quote, elixir_rewrite and elixir_utils. They differ from
+Elixir in these ways:
 
-* The file and module names start with elixir_types_1_20 in place of elixir.
-  Code that elixir_fn and elixir_quote generate keeps the names elixir_fn
-  and elixir_quote.
+* The file and module names start with elixir_types in place of elixir.
+  The elixir_quote record and the code that elixir_expand, elixir_fn and
+  elixir_quote generate keep the names elixir_fn and elixir_quote.
 * Calls to elixir_config, elixir_def, elixir_errors, elixir_module,
   elixir_overridable, Kernel.ErrorHandler and Kernel.LexicalTracker go to
-  ElixirTypes.Vendored.Elixir1_20.CompilerSupport.
-* elixir_dispatch gives a macro its caller as a Macro.Env. Elixir v1.20.0
-  gives it the state of the expander, which the __CALLER__ of other Elixir
-  versions cannot read.
+  ElixirTypes.Vendored.CompilerSupport.
+* elixir_dispatch gives a macro its caller as a Macro.Env. Elixir gives it
+  the state of the expander, which the __CALLER__ of other Elixir versions
+  cannot read.
 * elixir_expand formats an undefined function error with Exception.blame/3
   and Exception.message/1 in place of the callbacks of
   UndefinedFunctionError.
@@ -55,6 +62,6 @@ from lib/elixir/lib/inspect.ex.
 The functions of lib/elixir_types/resolver/code.ex that read the exports and
 signatures of a module are derived from lib/elixir/lib/module/parallel_checker.ex
 of Elixir v1.20.0. They write to a table that the caller owns, and they infer
-the signatures of a module that has no checker chunk of Elixir v1.20.
+the signatures of a module that has no checker chunk of the vendored version.
 
 Each of these files has an SPDX header with its license and copyright.

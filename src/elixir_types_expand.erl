@@ -2,24 +2,23 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_expand).
--export([expand/3, expand_args/3, expand_arg/3, format_error/1]).
--import('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport', [file_error/4, module_error/4, function_error/4]).
--include("elixir_types_1_20.hrl").
+-module(elixir_types_expand).
+-export([expand/3, expand_args/3, expand_arg/3, expand_dot/8, format_error/1]).
+-import('Elixir.ElixirTypes.Vendored.CompilerSupport', [file_error/4, module_error/4, function_error/4]).
+-include("elixir_types.hrl").
 -define(kernel, 'Elixir.Kernel').
 
 %% =
 
 expand({'=', Meta, [_, _]} = Expr, S, #{context := match} = E) ->
-  elixir_types_1_20_clauses:parallel_match(Meta, Expr, S, E);
+  elixir_types_clauses:parallel_match(Meta, Expr, S, E);
 
 expand({'=', Meta, [Left, Right]}, S, E) ->
   assert_no_guard_scope(Meta, "=", S, E),
   {ERight, SR, ER} = expand(Right, S, E),
-  {ELeft, SL, EL} = elixir_types_1_20_clauses:match(fun expand/3, Meta, Left, SR, S, ER),
-  {{'=', Meta, [ELeft, ERight]}, SL, EL};
+  expand_match(Meta, Left, ERight, S, SR, ER);
 
 %% Literal operators
 
@@ -28,13 +27,13 @@ expand({'{}', Meta, Args}, S, E) ->
   {{'{}', Meta, EArgs}, SA, EA};
 
 expand({'%{}', Meta, Args}, S, E) ->
-  elixir_types_1_20_map:expand_map(Meta, Args, S, E);
+  elixir_types_map:expand_map(Meta, Args, S, E);
 
 expand({'%', Meta, [Left, Right]}, S, E) ->
-  elixir_types_1_20_map:expand_struct(Meta, Left, Right, S, E);
+  elixir_types_map:expand_struct(Meta, Left, Right, S, E);
 
 expand({'<<>>', Meta, Args}, S, E) ->
-  elixir_types_1_20_bitstring:expand(Meta, Args, S, E, false);
+  elixir_types_bitstring:expand(Meta, Args, S, E, false);
 
 expand({'->', Meta, [_, _]}, _S, E) ->
   file_error(Meta, E, ?MODULE, unhandled_arrow_op);
@@ -52,6 +51,7 @@ expand({'__block__', _Meta, []}, S, E) ->
 expand({'__block__', _Meta, [Arg]}, S, E) ->
   expand(Arg, S, E);
 expand({'__block__', Meta, Args}, S, E) when is_list(Args) ->
+  assert_no_match_or_guard_scope(Meta, "block", S, E),
   {EArgs, SA, EA} = expand_block(Args, [], Meta, S, E),
   {{'__block__', Meta, EArgs}, SA, EA};
 
@@ -121,8 +121,8 @@ expand({require, Meta, [Ref, Opts]}, S, E) ->
       {ERef, SU, EU};
 
     false when is_atom(ERef) ->
-      elixir_types_1_20_aliases:ensure_loaded(Meta, ERef, ET),
-      RE = elixir_types_1_20_aliases:require(Meta, ERef, EOpts, ET, true),
+      elixir_types_aliases:ensure_loaded(Meta, ERef, ET),
+      RE = elixir_types_aliases:require(Meta, ERef, EOpts, ET, true),
       {ok, Alias, EU} = alias(Meta, ERef, false, EOpts, RE),
 
       Quoted =
@@ -154,9 +154,9 @@ expand({import, Meta, [Ref, Opts]}, S, E) ->
   is_atom(ERef) orelse
     file_error(Meta, E, ?MODULE, {expected_compile_time_module, import, Ref}),
 
-  elixir_types_1_20_aliases:ensure_loaded(Meta, ERef, ET),
+  elixir_types_aliases:ensure_loaded(Meta, ERef, ET),
 
-  case elixir_types_1_20_import:import(Meta, ERef, EOpts, ET, true, true) of
+  case elixir_types_import:import(Meta, ERef, EOpts, ET, true, true) of
     {ok, Imported, EI} ->
       Quoted =
         case Imported andalso should_warn(Meta, EOpts, ET) of
@@ -185,7 +185,7 @@ expand({import, Meta, [Ref, Opts]}, S, E) ->
         {Quoted, ST, EI};
 
     {error, Reason} ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, elixir_import, Reason)
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, elixir_types_import, Reason)
   end;
 
 %% Compilation environment macros
@@ -194,6 +194,8 @@ expand({'__MODULE__', _, Atom}, S, E) when is_atom(Atom) ->
   {?key(E, module), S, E};
 expand({'__DIR__', _, Atom}, S, E) when is_atom(Atom) ->
   {filename:dirname(?key(E, file)), S, E};
+expand({'__CALLER__', Meta, Atom}, #elixir_ex{caller=true, prematch=head_guard}, E) when is_atom(Atom) ->
+  file_error(Meta, E, ?MODULE, caller_in_head_guard);
 expand({'__CALLER__', Meta, Atom} = Caller, S, E) when is_atom(Atom) ->
   assert_no_match_scope(Meta, "__CALLER__", E),
   (not S#elixir_ex.caller) andalso function_error(Meta, E, ?MODULE, caller_not_allowed),
@@ -268,10 +270,13 @@ expand({quote, Meta, [Opts, Do]}, S, E) when is_list(Do) ->
   Unquote = proplists:get_value(unquote, EOpts, DefaultUnquote),
   Generated = proplists:get_value(generated, EOpts, false),
 
-  {Q, QContext, QPrelude} = elixir_types_1_20_quote:build(Meta, Line, File, Context, Unquote, Generated, ET),
-  {EPrelude, SP, EP} = expand(QPrelude, ST, ET),
+  (map_get(context, E) /= nil) andalso Unquote andalso elixir_types_quote:has_unquotes(Exprs) andalso
+    file_error(Meta, E, ?MODULE, quote_in_pattern_with_unquote),
+
+  {Q, QContext, QPrelude} = elixir_types_quote:build(Meta, Line, File, Context, Unquote, Generated, ET),
+  {EPrelude, SP, EP} = expand_quote_prelude(QPrelude, ST, ET),
   {EContext, SC, EC} = expand(QContext, SP, EP),
-  Quoted = elixir_types_1_20_quote:quote(Exprs, Q),
+  Quoted = elixir_types_quote:quote(Exprs, Q),
   {EQuoted, ES, EQ} = expand(Quoted, SC, EC),
   BindingMeta = lists:keydelete(column, 1, Meta),
 
@@ -331,14 +336,14 @@ expand({'&', Meta, [Arg]}, S, E) ->
 
 expand({fn, Meta, Pairs}, S, E) ->
   assert_no_match_or_guard_scope(Meta, "fn", S, E),
-  elixir_types_1_20_fn:expand(Meta, Pairs, S, E);
+  elixir_types_fn:expand(Meta, Pairs, S, E);
 
 %% Case/Receive/Try
 
 expand({'cond', Meta, [Opts]}, S, E) ->
   assert_no_match_or_guard_scope(Meta, "cond", S, E),
   assert_no_underscore_clause_in_cond(Opts, E),
-  {EClauses, SC, EC} = elixir_types_1_20_clauses:'cond'(Meta, Opts, S, E),
+  {EClauses, SC, EC} = elixir_types_clauses:'cond'(Meta, Opts, S, E),
   #elixir_ex{version=Counter} = SC,
   {{'cond', [{version, Counter} | Meta], [EClauses]}, SC#elixir_ex{version=Counter+1}, EC};
 
@@ -348,13 +353,13 @@ expand({'case', Meta, [Expr, Options]}, S, E) ->
 
 expand({'receive', Meta, [Opts]}, S, E) ->
   assert_no_match_or_guard_scope(Meta, "receive", S, E),
-  {EClauses, SC, EC} = elixir_types_1_20_clauses:'receive'(Meta, Opts, S, E),
+  {EClauses, SC, EC} = elixir_types_clauses:'receive'(Meta, Opts, S, E),
   #elixir_ex{version=Counter} = SC,
   {{'receive', [{version, Counter} | Meta], [EClauses]}, SC#elixir_ex{version=Counter+1}, EC};
 
 expand({'try', Meta, [Opts]}, S, E) ->
   assert_no_match_or_guard_scope(Meta, "try", S, E),
-  {EClauses, SC, EC} = elixir_types_1_20_clauses:'try'(Meta, Opts, S, E),
+  {EClauses, SC, EC} = elixir_types_clauses:'try'(Meta, Opts, S, E),
   #elixir_ex{version=Counter} = SC,
   {{'try', [{version, Counter} | Meta], [EClauses]}, SC#elixir_ex{version=Counter+1}, EC};
 
@@ -367,7 +372,7 @@ expand({for, _, [_ | _] } = Expr, S, E) ->
 
 expand({with, Meta, [_ | _] = Args}, S, E) ->
   assert_no_match_or_guard_scope(Meta, "with", S, E),
-  elixir_types_1_20_clauses:with(Meta, Args, S, E);
+  elixir_types_clauses:with(Meta, Args, S, E);
 
 %% Super
 
@@ -375,7 +380,7 @@ expand({super, Meta, Args}, S, E) when is_list(Args) ->
   assert_no_match_or_guard_scope(Meta, "super", S, E),
   Arity = length(Args),
   {Kind, Name, _} = resolve_super(Meta, Arity, E),
-  elixir_types_1_20_env:trace({local_function, Meta, Name, Arity}, E),
+  elixir_types_env:trace({local_function, Meta, Name, Arity}, E),
   {EArgs, SA, EA} = expand_args(Args, S, E),
   {{super, [{super, {Kind, Name}} | Meta], EArgs}, SA, EA};
 
@@ -385,12 +390,14 @@ expand({'^', Meta, [Arg]}, #elixir_ex{prematch={Prematch, _, _}, vars={_, Write}
   NoMatchS = S#elixir_ex{prematch=pin, vars={Prematch, Write}},
 
   case expand(Arg, NoMatchS, E#{context := nil}) of
-    {{Name, _, Kind} = Var, #elixir_ex{unused=Unused}, _} when is_atom(Name), is_atom(Kind) ->
+    {{Name, _, Kind} = Var, #elixir_ex{unused=Unused}, _}
+        when is_atom(Name), is_atom(Kind), Name /= '__CALLER__', Name /= '__STACKTRACE__',
+             Name /= '__MODULE__', Name /= '__DIR__', Name /= '__ENV__' ->
       {{'^', Meta, [Var]}, S#elixir_ex{unused=Unused}, E};
 
     _ ->
-      function_error(Meta, E, ?MODULE, {invalid_arg_for_pin, Arg}),
-      {{'^', Meta, [Arg]}, S#elixir_ex{tainted_function=true}, E}
+      %% A local macro could be invoked and translate the invalid pin before compilation stops.
+      file_error(Meta, E, ?MODULE, {invalid_arg_for_pin, Arg})
   end;
 expand({'^', Meta, [Arg]}, S, E) ->
   function_error(Meta, E, ?MODULE, {pin_outside_of_match, Arg}),
@@ -414,7 +421,7 @@ expand({Name, Meta, Kind}, S, #{context := match} = E) when is_atom(Name), is_at
     unused=Unused
   } = S,
 
-  Pair = {Name, elixir_types_1_20_utils:var_context(Meta, Kind)},
+  Pair = {Name, elixir_types_utils:var_context(Meta, Kind)},
 
   case Read of
     %% Variable was already overridden
@@ -446,39 +453,56 @@ expand({Name, Meta, Kind}, S, #{context := match} = E) when is_atom(Name), is_at
 
 expand({Name, Meta, Kind}, S, E) when is_atom(Name), is_atom(Kind) ->
   #elixir_ex{vars={Read, _Write}, unused=Unused, prematch=Prematch} = S,
-  Pair = {Name, elixir_types_1_20_utils:var_context(Meta, Kind)},
+  Pair = {Name, elixir_types_utils:var_context(Meta, Kind)},
 
   Result =
     case Read of
       #{Pair := CurrentVersion} ->
         case Prematch of
           {Pre, _Cycle, {bitsize, Original}} ->
-            if
-              map_get(Pair, Pre) /= CurrentVersion ->
+            case {Original, Pre} of
+              {#{Pair := OriginalVersion}, _} when OriginalVersion /= CurrentVersion ->
                 {ok, CurrentVersion};
 
-              is_map_key(Pair, Pre) ->
+              {#{Pair := CurrentVersion}, #{Pair := CurrentVersion}} ->
                 %% TODO: Remove me on Elixir 2.0
-                'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {unpinned_bitsize_var, Name, Kind}),
+                'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {unpinned_bitsize_var, Name, Kind}),
                 {ok, CurrentVersion};
 
-              not is_map_key(Pair, Original) ->
-                {ok, CurrentVersion};
+              {#{Pair := CurrentVersion}, #{Pair := _}} ->
+                {raise, {unpinned_bitsize_var, Name, Kind}};
 
-              true ->
-                raise
+              {#{Pair := CurrentVersion}, _} ->
+                {raise, {undefined_var, Name, Kind}};
+
+              {_, _} ->
+                {ok, CurrentVersion}
             end;
 
           _ ->
             {ok, CurrentVersion}
         end;
 
+      _ when S#elixir_ex.prematch =:= pin ->
+        {raise, {undefined_var_pin, Name, Kind}};
+
       _ ->
-        case E of
-          #{context := guard} -> raise;
-          #{} when S#elixir_ex.prematch =:= pin -> pin;
-          %% TODO: Remove fallback on on_undefined_variable
-          _ -> 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':compiler_option(on_undefined_variable)
+        case lists:keyfind(if_undefined, 1, Meta) of
+          {if_undefined, apply} ->
+            apply;
+
+          {if_undefined, raise} ->
+            {raise, {undefined_var, Name, Kind}};
+
+          _ when ?key(E, context) =:= guard ->
+            {raise, {undefined_var, Name, Kind}};
+
+          _ ->
+            %% TODO: Remove fallback as it should always raise
+            case 'Elixir.ElixirTypes.Vendored.CompilerSupport':compiler_option(on_undefined_variable) of
+              raise -> {raise, {undefined_var, Name, Kind}};
+              Other -> Other
+            end
         end
     end,
 
@@ -488,30 +512,18 @@ expand({Name, Meta, Kind}, S, E) when is_atom(Name), is_atom(Kind) ->
       Var = {Name, [{version, PairVersion} | Meta], Kind},
       {Var, S#elixir_ex{unused=var_used(Pair, Meta, PairVersion, Unused)}, E};
 
-    Error ->
-      case lists:keyfind(if_undefined, 1, Meta) of
-        {if_undefined, apply} ->
-          expand({Name, Meta, []}, S, E);
+    {raise, Reason} ->
+      SpanMeta =  elixir_types_env:calculate_span(Meta, Name),
+      function_error(SpanMeta, E, ?MODULE, Reason),
+      {{Name, SpanMeta, Kind}, S#elixir_ex{tainted_function=true}, E};
 
-        %% TODO: Remove this clause on v2.0 as we will raise by default
-        {if_undefined, raise} ->
-          function_error(Meta, E, ?MODULE, {undefined_var, Name, Kind}),
-          {{Name, Meta, Kind}, S#elixir_ex{tainted_function=true}, E};
+    apply ->
+      expand({Name, Meta, []}, S, E);
 
-        %% TODO: Remove this clause on v2.0 as we will no longer support warn
-        _ when Error == warn ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {undefined_var_to_call, Name}),
-          expand({Name, [{if_undefined, warn} | Meta], []}, S, E);
-
-        _ when Error == pin ->
-          function_error(Meta, E, ?MODULE, {undefined_var_pin, Name, Kind}),
-          {{Name, Meta, Kind}, S#elixir_ex{tainted_function=true}, E};
-
-        _ when Error == raise ->
-          SpanMeta =  elixir_types_1_20_env:calculate_span(Meta, Name),
-          function_error(SpanMeta, E, ?MODULE, {undefined_var, Name, Kind}),
-          {{Name, SpanMeta, Kind}, S#elixir_ex{tainted_function=true}, E}
-      end
+    %% TODO: Remove this clause on v2.0 as we will no longer support warn
+    warn ->
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {undefined_var_to_call, Name}),
+      expand({Name, [{if_undefined, warn} | Meta], []}, S, E)
   end;
 
 %% Local calls
@@ -519,9 +531,9 @@ expand({Name, Meta, Kind}, S, E) when is_atom(Name), is_atom(Kind) ->
 expand({Atom, Meta, Args}, S, E) when is_atom(Atom), is_list(Meta), is_list(Args) ->
   assert_no_ambiguous_op(Atom, Meta, Args, S, E),
 
-  elixir_types_1_20_dispatch:dispatch_import(Meta, Atom, Args, S, E, fun
+  elixir_types_dispatch:dispatch_import(Meta, Atom, Args, S, E, fun
     ({AR, AF}) ->
-      expand_remote(AR, Meta, AF, Meta, Args, S, elixir_types_1_20_env:prepare_write(S, E), E);
+      expand_remote(AR, Meta, AF, Meta, Args, S, elixir_types_env:prepare_write(S, E), E);
 
     (local) ->
       expand_local(Meta, Atom, Args, S, E)
@@ -531,17 +543,15 @@ expand({Atom, Meta, Args}, S, E) when is_atom(Atom), is_list(Meta), is_list(Args
 
 expand({{'.', DotMeta, [Left, Right]}, Meta, Args}, S, E)
     when (is_tuple(Left) orelse is_atom(Left)), is_atom(Right), is_list(Meta), is_list(Args) ->
-  {ELeft, SL, EL} = expand(Left, elixir_types_1_20_env:prepare_write(S, E), E),
-
-  elixir_types_1_20_dispatch:dispatch_require(Meta, ELeft, Right, Args, S, EL, fun(AR, AF) ->
-    expand_remote(AR, DotMeta, AF, Meta, Args, S, SL, EL)
-  end);
+  {ELeft, SL, EL} = expand(Left, elixir_types_env:prepare_write(S, E), E),
+  expand_dot(ELeft, DotMeta, Right, Meta, Args, S, SL, EL);
 
 %% Anonymous calls
 
 expand({{'.', DotMeta, [Expr]}, Meta, Args}, S, E) when is_list(Args) ->
   assert_no_match_or_guard_scope(Meta, "anonymous call", S, E),
   {[EExpr | EArgs], SA, EA} = expand_args([Expr | Args], S, E),
+  is_atom(EExpr) andalso function_error(Meta, E, ?MODULE, {invalid_function_call, EExpr}),
   {{{'.', DotMeta, [EExpr]}, Meta, EArgs}, SA, EA};
 
 %% Invalid calls
@@ -560,12 +570,12 @@ expand(List, S, #{context := match} = E) when is_list(List) ->
 
 expand(List, S, E) when is_list(List) ->
   {EArgs, {SE, _}, EE} =
-    expand_list(List, fun expand_arg/3, {elixir_types_1_20_env:prepare_write(S), S}, E, []),
+    expand_list(List, fun expand_arg/3, {elixir_types_env:prepare_write(S), S}, E, []),
 
-  {EArgs, elixir_types_1_20_env:close_write(SE, S), EE};
+  {EArgs, elixir_types_env:close_write(SE, S), EE};
 
 expand(Zero, S, #{context := match} = E) when is_float(Zero), Zero == 0.0 ->
-  'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn([], E, ?MODULE, invalid_match_on_zero_float),
+  'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn([], E, ?MODULE, invalid_match_on_zero_float),
   {Zero, S, E};
 
 expand(Other, S, E) when is_number(Other); is_atom(Other); is_binary(Other) ->
@@ -575,7 +585,7 @@ expand(Function, S, E) when is_function(Function) ->
   case (erlang:fun_info(Function, type) == {type, external}) andalso
         (erlang:fun_info(Function, env) == {env, []}) of
     true ->
-      {elixir_types_1_20_quote:fun_to_quoted(Function), S, E};
+      {elixir_types_quote:fun_to_quoted(Function), S, E};
     false ->
       file_error([{line, 0}], ?key(E, file), ?MODULE, {invalid_quoted_expr, Function})
   end;
@@ -586,7 +596,7 @@ expand(Pid, S, E) when is_pid(Pid) ->
       {Pid, S, E};
     Function ->
       %% TODO: Make me an error on v2.0
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn([], E, ?MODULE, {invalid_pid_in_function, Pid, Function}),
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn([], E, ?MODULE, {invalid_pid_in_function, Pid, Function}),
       {Pid, S, E}
   end;
 
@@ -610,18 +620,23 @@ expand_multi_alias_call(Kind, Meta, Base, Refs, Opts, S, E) ->
 
   case is_atom(BaseRef) of
     true ->
+      %% Expand the options once, as valid options expand to
+      %% literals, which can be expanded again for each ref
+      assert_no_match_or_guard_scope(Meta, atom_to_list(Kind), S, E),
+      {EOpts, SO, EO} = expand(Opts, SB, EB),
+
       Fun = fun
         ({'__aliases__', _, Ref}, SR, ER) ->
-          expand({Kind, Meta, [elixir_types_1_20_aliases:concat([BaseRef | Ref]), Opts]}, SR, ER);
+          expand({Kind, Meta, [elixir_types_aliases:concat([BaseRef | Ref]), EOpts]}, SR, ER);
 
         (Ref, SR, ER) when is_atom(Ref) ->
-          expand({Kind, Meta, [elixir_types_1_20_aliases:concat([BaseRef, Ref]), Opts]}, SR, ER);
+          expand({Kind, Meta, [elixir_types_aliases:concat([BaseRef, Ref]), EOpts]}, SR, ER);
 
         (Other, _SR, _ER) ->
           file_error(Meta, E, ?MODULE, {expected_compile_time_module, Kind, Other})
       end,
 
-      mapfold(Fun, SB, EB, Refs);
+      mapfold(Fun, SO, EO, Refs);
 
     false ->
       file_error(Meta, E, ?MODULE, {invalid_alias, Base})
@@ -633,7 +648,7 @@ resolve_super(Meta, Arity, E) ->
 
   case Function of
     {_, Arity} ->
-      {Kind, Name, SuperMeta} = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':super(Meta, Module, Function, E),
+      {Kind, Name, SuperMeta} = 'Elixir.ElixirTypes.Vendored.CompilerSupport':super(Meta, Module, Function, E),
       maybe_warn_deprecated_super_in_gen_server_callback(Meta, Function, SuperMeta, E),
       {Kind, Name, SuperMeta};
 
@@ -642,7 +657,7 @@ resolve_super(Meta, Arity, E) ->
   end.
 
 expand_fn_capture(Meta, Arg, S, E) ->
-  case elixir_types_1_20_fn:capture(Meta, Arg, S, E) of
+  case elixir_types_fn:capture(Meta, Arg, S, E) of
     {{remote, Remote, Fun, Arity}, RequireMeta, DotMeta, SE, EE} ->
       AttachedMeta = attach_runtime_module(Remote, RequireMeta, S, E),
       {{'&', Meta, [{'/', [], [{{'.', DotMeta, [Remote, Fun]}, AttachedMeta, []}, Arity]}]}, SE, EE};
@@ -651,7 +666,9 @@ expand_fn_capture(Meta, Arg, S, E) ->
     {{local, Fun, Arity}, LocalMeta, _, SE, EE} ->
       {{'&', Meta, [{'/', [], [{Fun, LocalMeta, nil}, Arity]}]}, SE, EE};
     {expand, Expr, SE, EE} ->
-      expand(Expr, SE, EE)
+      expand(Expr, SE, EE);
+    {expanded, Expr, SE, EE} ->
+      {Expr, SE, EE}
   end.
 
 expand_list([{'|', Meta, [_, _] = Args}], Fun, S, E, List) ->
@@ -689,7 +706,7 @@ expand_block([H | T], Acc, Meta, S, E) ->
   %% simply returning something as replacement.
   case is_useless_building(H, EH, Meta) of
     {UselessMeta, UselessTerm} ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(UselessMeta, E, ?MODULE, UselessTerm);
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(UselessMeta, E, ?MODULE, UselessTerm);
 
     false ->
       ok
@@ -726,7 +743,7 @@ is_useless_building(_, _, _) ->
 expand_arg(Arg, Acc, E) when is_number(Arg); is_atom(Arg); is_binary(Arg); is_pid(Arg) ->
   {Arg, Acc, E};
 expand_arg(Arg, {Acc, S}, E) ->
-  {EArg, SAcc, EAcc} = expand(Arg, elixir_types_1_20_env:reset_read(Acc, S), E),
+  {EArg, SAcc, EAcc} = expand(Arg, elixir_types_env:reset_read(Acc, S), E),
   {EArg, {SAcc, S}, EAcc}.
 
 expand_args([Arg], S, E) ->
@@ -735,8 +752,8 @@ expand_args([Arg], S, E) ->
 expand_args(Args, S, #{context := match} = E) ->
   mapfold(fun expand/3, S, E, Args);
 expand_args(Args, S, E) ->
-  {EArgs, {SA, _}, EA} = mapfold(fun expand_arg/3, {elixir_types_1_20_env:prepare_write(S), S}, E, Args),
-  {EArgs, elixir_types_1_20_env:close_write(SA, S), EA}.
+  {EArgs, {SA, _}, EA} = mapfold(fun expand_arg/3, {elixir_types_env:prepare_write(S), S}, E, Args),
+  {EArgs, elixir_types_env:close_write(SA, S), EA}.
 
 mapfold(Fun, S, E, List) ->
   mapfold(Fun, S, E, List, []).
@@ -748,6 +765,12 @@ mapfold(_Fun, S, E, [], Acc) ->
   {lists:reverse(Acc), S, E}.
 
 %% Match/var helpers
+
+%% Expands the left side of = after its right side has been expanded.
+expand_match(Meta, Left, ERight, S, SR, ER) ->
+  {ELeft, #elixir_ex{version=Counter} = SL, EL} =
+    elixir_types_clauses:match(fun expand/3, Meta, Left, SR, S, ER),
+  {{'=', [{version, Counter} | Meta], [ELeft, ERight]}, SL#elixir_ex{version=Counter+1}, EL}.
 
 var_unused({_, Kind} = Pair, Meta, Version, Unused, Override) ->
   case (Kind == nil) andalso should_warn(Meta) of
@@ -767,7 +790,7 @@ var_used({_, Kind} = Pair, Meta, Version, Unused) ->
 maybe_warn_underscored_var_repeat(Meta, Name, Kind, E) ->
   case should_warn(Meta) andalso atom_to_list(Name) of
     "_" ++ _ ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {underscored_var_repeat, Name, Kind});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {underscored_var_repeat, Name, Kind});
     _ ->
       ok
   end.
@@ -775,7 +798,7 @@ maybe_warn_underscored_var_repeat(Meta, Name, Kind, E) ->
 maybe_warn_underscored_var_access(Meta, Name, Kind, E) ->
   case (Kind == nil) andalso should_warn(Meta) andalso atom_to_list(Name) of
     "_" ++ _ ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {underscored_var_access, Name});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {underscored_var_access, Name});
     _ ->
       ok
   end.
@@ -789,7 +812,7 @@ maybe_warn_deprecated_super_in_gen_server_callback(Meta, Function, SuperMeta, E)
           ok;
 
         _ ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {super_in_genserver, Function})
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {super_in_genserver, Function})
       end;
 
     _ ->
@@ -805,12 +828,12 @@ expand_case(Meta, Expr, Opts, S, E) ->
   {EExpr, SE, EE} = expand(Expr, S, E),
 
   ROpts =
-    case lists:member({optimize_boolean, true}, Meta) andalso elixir_types_1_20_utils:returns_boolean(EExpr) of
+    case lists:member({optimize_boolean, true}, Meta) andalso elixir_types_utils:returns_boolean(EExpr) of
       true -> rewrite_case_clauses(Opts);
       false -> Opts
     end,
 
-  {EOpts, #elixir_ex{version=Counter} = SO, EO} = elixir_types_1_20_clauses:'case'(Meta, ROpts, SE, EE),
+  {EOpts, #elixir_ex{version=Counter} = SO, EO} = elixir_types_clauses:'case'(Meta, ROpts, SE, EE),
   {{'case', [{version, Counter} | Meta], [EExpr, EOpts]}, SO#elixir_ex{version=Counter+1}, EO}.
 
 rewrite_case_clauses([{do, [
@@ -847,7 +870,8 @@ rewrite_case_clauses(FalseMeta, FalseExpr, TrueMeta, TrueExpr) ->
 
 expand_for({for, Meta, [_ | _] = Args}, S, E, Return) ->
   assert_no_match_or_guard_scope(Meta, "for", S, E),
-  {Cases, Block} = elixir_types_1_20_utils:split_opts(Args),
+  {Cases, Block} = elixir_types_utils:split_opts(Args),
+  elixir_types_clauses:assert_keyword_options(Block, Meta, for, E),
   validate_opts(Meta, for, [do, into, uniq, reduce], Block, E),
 
   {Expr, Opts} =
@@ -858,7 +882,7 @@ expand_for({for, Meta, [_ | _] = Args}, S, E, Return) ->
         file_error(Meta, E, ?MODULE, {missing_option, for, [do]})
     end,
 
-  {EOpts, SO, EO} = expand(Opts, elixir_types_1_20_env:reset_unused_vars(S), E),
+  {EOpts, SO, EO} = expand(Opts, elixir_types_env:reset_unused_vars(S), E),
   {ECases, SC, EC} = mapfold(fun expand_for_generator/3, SO, EO, Cases),
   assert_generator_start(Meta, ECases, E),
 
@@ -868,7 +892,7 @@ expand_for({for, Meta, [_ | _] = Args}, S, E, Return) ->
       {error, Error} -> {file_error(Meta, E, ?MODULE, Error), EOpts}
     end,
 
-  #elixir_ex{version=Counter} = SF = elixir_types_1_20_env:merge_and_check_unused_vars(SE, S, EE),
+  #elixir_ex{version=Counter} = SF = elixir_types_env:merge_and_check_unused_vars(SE, S, EE),
   {{for, [{version, Counter} | Meta], ECases ++ [[{do, EExpr} | NormalizedOpts]]},
    SF#elixir_ex{version=Counter+1}, E}.
 
@@ -886,7 +910,7 @@ validate_for_options([], _Into = false, Uniq, Reduce = false, Return = true, Met
   Pair = {into, []},
   validate_for_options([Pair], Pair, Uniq, Reduce, Return, Meta, E, Acc);
 validate_for_options([], Into = false, {uniq, true}, Reduce = false, Return = false, Meta, E, Acc) ->
-  'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, for_with_unused_uniq),
+  'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, for_with_unused_uniq),
   AccWithoutUniq = lists:keydelete(uniq, 1, Acc),
   validate_for_options([], Into, false, Reduce, Return, Meta, E, AccWithoutUniq);
 validate_for_options([], _Into, _Uniq, Reduce, _Return, _Meta, _E, Acc) ->
@@ -902,12 +926,12 @@ expand_for_do_block(Meta, [{'->', _, _} | _] = Clauses, S, E, {reduce, _}) ->
       file_error(Meta, E, ?MODULE, for_with_reduce_bad_block);
 
     ({_, _, [[_], _]} = Clause, SA) ->
-      SReset = elixir_types_1_20_env:reset_unused_vars(SA),
+      SReset = elixir_types_env:reset_unused_vars(SA),
 
       {EClause, SAcc, EAcc} =
-        elixir_types_1_20_clauses:clause(Meta, fn, fun elixir_types_1_20_clauses:head/4, Clause, SReset, E),
+        elixir_types_clauses:clause(Meta, fn, fun elixir_types_clauses:head/4, Clause, SReset, E),
 
-      {EClause, elixir_types_1_20_env:merge_and_check_unused_vars(SAcc, SA, EAcc)};
+      {EClause, elixir_types_env:merge_and_check_unused_vars(SAcc, SA, EAcc)};
 
     (_, _) ->
       file_error(Meta, E, ?MODULE, for_with_reduce_bad_block)
@@ -945,10 +969,10 @@ expand_local(Meta, Name, Args, S, #{function := Function, context := Context} = 
       module_error(Meta, E, ?MODULE, {invalid_local_invocation, "match", {Name, Meta, Args}});
 
     guard ->
-      module_error(Meta, E, ?MODULE, {invalid_local_invocation, elixir_types_1_20_utils:guard_info(S), {Name, Meta, Args}});
+      module_error(Meta, E, ?MODULE, {invalid_local_invocation, elixir_types_utils:guard_info(S), {Name, Meta, Args}});
 
     nil ->
-      elixir_types_1_20_env:trace({local_function, Meta, Name, length(Args)}, E)
+      elixir_types_env:trace({local_function, Meta, Name, length(Args)}, E)
   end,
 
   {EArgs, SA, EA} = expand_args(Args, S, E),
@@ -958,12 +982,18 @@ expand_local(Meta, Name, Args, _S, #{function := nil} = E) ->
 
 %% Remote
 
+%% Expands a remote call after its receiver has been expanded.
+expand_dot(ELeft, DotMeta, Right, Meta, Args, S, SL, EL) ->
+  elixir_types_dispatch:dispatch_require(Meta, ELeft, Right, Args, S, EL, fun(AR, AF) ->
+    expand_remote(AR, DotMeta, AF, Meta, Args, S, SL, EL)
+  end).
+
 expand_remote(Receiver, DotMeta, Right, Meta, Args, S, SL, #{context := Context} = E)
     when is_atom(Receiver) or is_tuple(Receiver) ->
   if
     Context =:= guard, is_tuple(Receiver) ->
       (lists:keyfind(no_parens, 1, Meta) /= {no_parens, true}) andalso
-        function_error(Meta, E, ?MODULE, {parens_map_lookup, Receiver, Right, elixir_types_1_20_utils:guard_info(S)}),
+        function_error(Meta, E, ?MODULE, {parens_map_lookup, Receiver, Right, elixir_types_utils:guard_info(S)}),
 
       {{{'.', DotMeta, [Receiver, Right]}, Meta, []}, SL, E};
 
@@ -973,10 +1003,14 @@ expand_remote(Receiver, DotMeta, Right, Meta, Args, S, SL, #{context := Context}
 
       SA#elixir_ex.tainted_function andalso is_atom(Receiver) andalso
         is_loaded_and_not_exported(Receiver, Right, Args) andalso
-        'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {undefined_function, Receiver, Right, length(Args)}),
+        'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {undefined_function, Receiver, Right, length(Args)}),
 
-      Rewritten = elixir_types_1_20_rewrite:rewrite(Receiver, DotMeta, Right, AttachedMeta, EArgs),
-      {Rewritten, elixir_types_1_20_env:close_write(SA, S), EA};
+      %% TODO: Raise on Elixir v2.0
+      (Receiver =:= erlang) andalso ((Right =:= 'orelse') orelse (Right =:= 'andalso')) andalso
+        'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {invalid_guard_operator, Right}),
+
+      Rewritten = elixir_types_rewrite:rewrite(Receiver, DotMeta, Right, AttachedMeta, EArgs),
+      {Rewritten, elixir_types_env:close_write(SA, S), EA};
 
     true ->
       case {Receiver, Right, Args} of
@@ -985,9 +1019,9 @@ expand_remote(Receiver, DotMeta, Right, Meta, Args, S, SL, #{context := Context}
         _ ->
           {EArgs, SA, EA} = mapfold(fun expand/3, SL, E, Args),
 
-          case elixir_types_1_20_rewrite:Context(Receiver, DotMeta, Right, Meta, EArgs, S) of
+          case elixir_types_rewrite:Context(Receiver, DotMeta, Right, Meta, EArgs, S) of
             {ok, Rewritten} -> {Rewritten, SA, EA};
-            {error, Error} -> file_error(Meta, E, elixir_rewrite, Error)
+            {error, Error} -> file_error(Meta, E, elixir_types_rewrite, Error)
           end
       end
   end;
@@ -1005,6 +1039,19 @@ attach_runtime_module(Receiver, Meta, S, _E) ->
     false -> Meta
   end.
 
+%% Quote helpers
+
+%% The prelude binds each runtime option to a variable via a call to
+%% elixir_types_quote:validate_runtime/2 with the already expanded value.
+%% The call is in its expanded form, so we only expand the variable.
+%% Inside patterns and guards, we expand it all to emit errors.
+expand_quote_prelude(Prelude, S, #{context := nil} = E) ->
+  mapfold(fun({'=', Meta, [Var, Call]}, SA, EA) ->
+    expand_match(Meta, Var, Call, SA, SA, EA)
+  end, S, E, Prelude);
+expand_quote_prelude(Prelude, S, E) ->
+  expand(Prelude, S, E).
+
 %% Lexical helpers
 
 expand_opts(Meta, Kind, Allowed, Opts, S, E) ->
@@ -1012,13 +1059,15 @@ expand_opts(Meta, Kind, Allowed, Opts, S, E) ->
   validate_opts(Meta, Kind, Allowed, EOpts, EE),
   {EOpts, SE, EE}.
 
-validate_opts(Meta, Kind, Allowed, Opts, E) when is_list(Opts) ->
-  [begin
-    file_error(Meta, E, ?MODULE, {unsupported_option, Kind, Key})
-  end || {Key, _} <- Opts, not lists:member(Key, Allowed)];
-
-validate_opts(Meta, Kind, _Allowed, Opts, E) ->
-  file_error(Meta, E, ?MODULE, {options_are_not_keyword, Kind, Opts}).
+validate_opts(Meta, Kind, Allowed, Opts, E) ->
+  case elixir_types_utils:is_keyword(Opts) of
+    true ->
+      [begin
+        file_error(Meta, E, ?MODULE, {unsupported_option, Kind, Key})
+      end || {Key, _} <- Opts, not lists:member(Key, Allowed)];
+    false ->
+      file_error(Meta, E, ?MODULE, {options_are_not_keyword, Kind, Opts})
+  end.
 
 no_alias_opts(Opts) when is_list(Opts) ->
   case lists:keyfind(as, 1, Opts) of
@@ -1028,7 +1077,7 @@ no_alias_opts(Opts) when is_list(Opts) ->
 no_alias_opts(Opts) -> Opts.
 
 no_alias_expansion({'__aliases__', _, [H | T]}) when is_atom(H) ->
-  elixir_types_1_20_aliases:concat([H | T]);
+  elixir_types_aliases:concat([H | T]);
 no_alias_expansion(Other) ->
   Other.
 
@@ -1048,9 +1097,9 @@ should_warn(Meta, Opts, #{lexical_tracker := Pid}) ->
 %% Aliases
 
 alias(Meta, Ref, IncludeByDefault, Opts, E) ->
-  case elixir_types_1_20_aliases:alias(Meta, Ref, IncludeByDefault, Opts, E, true) of
+  case elixir_types_aliases:alias(Meta, Ref, IncludeByDefault, Opts, E, true) of
     {ok, New, EA} -> {ok, New, EA};
-    {error, Reason} -> 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, elixir_aliases, Reason)
+    {error, Reason} -> 'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, elixir_types_aliases, Reason)
   end.
 
 expand_without_aliases_report({'__aliases__', _, _} = Alias, S, E) ->
@@ -1059,15 +1108,15 @@ expand_without_aliases_report(Other, S, E) ->
   expand(Other, S, E).
 
 expand_aliases({'__aliases__', Meta, List} = Alias, S, E, Report) ->
-  case elixir_types_1_20_aliases:expand_or_concat(Meta, List, E, true) of
+  case elixir_types_aliases:expand_or_concat(Meta, List, E, true) of
     Receiver when is_atom(Receiver) ->
       if
         Receiver =:= 'Elixir.True'; Receiver =:= 'Elixir.False'; Receiver =:= 'Elixir.Nil' ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {commonly_mistaken_alias, Receiver});
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {commonly_mistaken_alias, Receiver});
         true ->
           ok
       end,
-      Report andalso elixir_types_1_20_env:trace({alias_reference, Meta, Receiver}, E),
+      Report andalso elixir_types_env:trace({alias_reference, Meta, Receiver}, E),
       {Receiver, S, E};
 
     [Head | Tail] ->
@@ -1075,8 +1124,8 @@ expand_aliases({'__aliases__', Meta, List} = Alias, S, E, Report) ->
 
       case is_atom(EHead) of
         true ->
-          Receiver = elixir_types_1_20_aliases:concat([EHead | Tail]),
-          Report andalso elixir_types_1_20_env:trace({alias_reference, Meta, Receiver}, E),
+          Receiver = elixir_types_aliases:concat([EHead | Tail]),
+          Report andalso elixir_types_env:trace({alias_reference, Meta, Receiver}, E),
           {Receiver, SA, EA};
 
         false ->
@@ -1088,16 +1137,16 @@ expand_aliases({'__aliases__', Meta, List} = Alias, S, E, Report) ->
 
 expand_for_generator({'<-', Meta, [Left, Right]}, S, E) ->
   {ERight, SR, ER} = expand(Right, S, E),
-  SM = elixir_types_1_20_env:reset_read(SR, S),
-  {[ELeft], SL, EL} = elixir_types_1_20_clauses:head(Meta, [Left], SM, ER),
+  SM = elixir_types_env:reset_read(SR, S),
+  {[ELeft], SL, EL} = elixir_types_clauses:head(Meta, [Left], SM, ER),
   {{'<-', Meta, [ELeft, ERight]}, SL, EL};
 expand_for_generator({'<<>>', Meta, Args} = X, S, E) when is_list(Args) ->
-  case elixir_types_1_20_utils:split_last(Args) of
+  case elixir_types_utils:split_last(Args) of
     {LeftStart, {'<-', OpMeta, [LeftEnd, Right]}} ->
       {ERight, SR, ER} = expand(Right, S, E),
-      SM = elixir_types_1_20_env:reset_read(SR, S),
-      {ELeft, SL, EL} = elixir_types_1_20_clauses:match(fun(BArg, BS, BE) ->
-        elixir_types_1_20_bitstring:expand(Meta, BArg, BS, BE, true)
+      SM = elixir_types_env:reset_read(SR, S),
+      {ELeft, SL, EL} = elixir_types_clauses:match(fun(BArg, BS, BE) ->
+        elixir_types_bitstring:expand(Meta, BArg, BS, BE, true)
       end, Meta, LeftStart ++ [LeftEnd], SM, SM, ER),
       {{'<<>>', Meta, [{'<-', OpMeta, [ELeft, ERight]}]}, SL, EL};
     _ ->
@@ -1111,7 +1160,7 @@ assert_generator_start(_, [{'<-', _, [_, _]} | _], _) ->
 assert_generator_start(_, [{'<<>>', _, [{'<-', _, [_, _]}]} | _], _) ->
   ok;
 assert_generator_start(Meta, _, E) ->
-  'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, for_generator_start).
+  'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, for_generator_start).
 
 %% Assertions
 
@@ -1218,6 +1267,8 @@ format_error({expected_compile_time_module, Kind, GivenTerm}) ->
 format_error({unquote_outside_quote, Unquote}) ->
   %% Unquote can be "unquote" or "unquote_splicing".
   io_lib:format("~p called outside quote", [Unquote]);
+format_error(quote_in_pattern_with_unquote) ->
+  "unquote is not allowed when quote is used inside a pattern or guard";
 format_error({invalid_bind_quoted_for_quote, BQ}) ->
   io_lib:format("invalid :bind_quoted for quote, expected a keyword list of variable names, got: ~ts",
                 ['Elixir.Macro':to_string(BQ)]);
@@ -1236,10 +1287,10 @@ format_error({pin_outside_of_match, Arg}) ->
 format_error(unbound_underscore) ->
   "invalid use of _. _ can only be used inside patterns to ignore values and cannot be used in expressions. Make sure you are inside a pattern or change it accordingly";
 format_error({undefined_var, Name, Kind}) ->
-  io_lib:format("undefined variable ~ts", [elixir_types_1_20_utils:var_info(Name, Kind)]);
+  io_lib:format("undefined variable ~ts", [elixir_types_utils:var_info(Name, Kind)]);
 format_error({undefined_var_pin, Name, Kind}) ->
   Message = "undefined variable ^~ts. No variable ~ts has been defined before the current pattern",
-  io_lib:format(Message, [Name, elixir_types_1_20_utils:var_info(Name, Kind)]);
+  io_lib:format(Message, [Name, elixir_types_utils:var_info(Name, Kind)]);
 format_error(underscore_in_cond) ->
   "invalid use of _ inside \"cond\". If you want the last clause to always match, "
     "you probably meant to use: true ->";
@@ -1250,12 +1301,12 @@ format_error({invalid_expr_in_scope, Scope, Kind}) ->
 format_error({invalid_expr_in_guard, Kind}) ->
   Message =
     "invalid expression in guards, ~ts is not allowed in guards. To learn more about "
-    "guards, visit: https://hexdocs.pm/elixir/patterns-and-guards.html#guards",
+    "guards, visit: https://elixir.hexdocs.pm/patterns-and-guards.html#guards",
   io_lib:format(Message, [Kind]);
 format_error({invalid_expr_in_bitsize, Kind}) ->
   Message =
     "~ts is not allowed inside a bitstring size specifier. The size specifier in matches works like guards. "
-    "To learn more about guards, visit: https://hexdocs.pm/elixir/patterns-and-guards.html#guards",
+    "To learn more about guards, visit: https://elixir.hexdocs.pm/patterns-and-guards.html#guards",
   io_lib:format(Message, [Kind]);
 format_error({invalid_alias, Expr}) ->
   Message =
@@ -1282,6 +1333,8 @@ format_error({invalid_clauses, Name}) ->
     "the function \"~ts\" cannot handle clauses with the -> operator because it is not a macro. "
     "Please make sure you are invoking the proper name and that it is a macro",
   io_lib:format(Message, [Name]);
+format_error({invalid_function_call, Expr}) ->
+  io_lib:format("invalid function call :~ts.()", [Expr]);
 format_error({invalid_call, Call}) ->
   io_lib:format("invalid call ~ts", ['Elixir.Macro':to_string(Call)]);
 format_error({invalid_quoted_expr, Expr}) ->
@@ -1307,16 +1360,18 @@ format_error({options_are_not_keyword, Kind, Opts}) ->
                 [Kind, 'Elixir.Macro':to_string(Opts)]);
 format_error({undefined_function, Name, Args}) ->
   io_lib:format("undefined function ~ts/~B (there is no such import)", [Name, length(Args)]);
+format_error({invalid_guard_operator, Name}) ->
+  io_lib:format(":erlang.~ts/2 must only be used inside guards", [Name]);
 format_error({unpinned_bitsize_var, Name, Kind}) ->
   io_lib:format("the variable ~ts is accessed inside size(...) of a bitstring "
                 "but it was defined outside of the match. You must precede it with the "
-                "pin operator", [elixir_types_1_20_utils:var_info(Name, Kind)]);
+                "pin operator", [elixir_types_utils:var_info(Name, Kind)]);
 format_error({underscored_var_repeat, Name, Kind}) ->
   io_lib:format("the underscored variable ~ts appears more than once in a "
                 "match. This means the pattern will only match if all \"~ts\" bind "
                 "to the same value. If this is the intended behaviour, please "
                 "remove the leading underscore from the variable name, otherwise "
-                "give the variables different names", [elixir_types_1_20_utils:var_info(Name, Kind), Name]);
+                "give the variables different names", [elixir_types_utils:var_info(Name, Kind), Name]);
 format_error({underscored_var_access, Name}) ->
   io_lib:format("the underscored variable \"~ts\" is used after being set. "
                 "A leading underscore indicates that the value of the variable "
@@ -1335,9 +1390,11 @@ format_error({nested_comparison, CompExpr}) ->
 format_error({undefined_local_capture, Fun, Arity}) ->
   io_lib:format("undefined function ~ts/~B (there is no such import)", [Fun, Arity]);
 format_error(caller_not_allowed) ->
-  "__CALLER__ is available only inside defmacro and defmacrop";
+  "__CALLER__ is available only inside defmacro and defmacrop bodies";
+format_error(caller_in_head_guard) ->
+  "__CALLER__ is not supported in macro head guards. Use it in the macro body instead";
 format_error(stacktrace_not_allowed) ->
-  "__STACKTRACE__ is available only inside catch and rescue clauses of try expressions";
+  "__STACKTRACE__ is available only in the bodies of catch and rescue clauses of try expressions";
 format_error({undefined_var_to_call, Name}) ->
   io_lib:format("variable \"~ts\" does not exist and is being expanded to \"~ts()\","
                 " please use parentheses to remove the ambiguity or change the variable name", [Name, Name]);

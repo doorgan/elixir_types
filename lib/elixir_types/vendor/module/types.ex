@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2021 The Elixir Team
 # SPDX-FileCopyrightText: 2012 Plataformatec
 #
-# Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+# Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
-defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
+defmodule ElixirTypes.Vendored.Module.Types do
   @moduledoc false
-  alias ElixirTypes.Vendored.Elixir1_20.Module.Types.{Apply, Descr, Expr, Helpers, Pattern}
+  alias ElixirTypes.Vendored.Module.Types.{Apply, Descr, Expr, Helpers, Pattern}
 
   # The mode controls what happens on function application when
   # there are gradual arguments. Non-gradual arguments always
@@ -36,7 +36,56 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   @no_infer [behaviour_info: 1]
 
   @doc false
-  def infer(module, file, attrs, defs, used_private, env, {_, cache}) do
+  def infer(module, file, attrs, defs, used_private, env, cache) do
+    {types, private, context, stack, finder} =
+      infer_definitions(module, file, attrs, defs, env, cache)
+
+    %{local_sigs: reachable_sigs} = context
+
+    # Now traverse all used privates to find any other private that have been used by them.
+    context =
+      %{local_sigs: used_sigs} =
+      for fun_arity <- used_private, reduce: context do
+        context ->
+          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
+          context
+      end
+
+    {unreachable, _context} =
+      Enum.reduce(private, {[], context}, fn
+        {fun_arity, kind, meta, _clauses}, {unreachable, context} ->
+          warn_unused_def(fun_arity, kind, meta, used_sigs, env)
+
+          # Find anything undefined within unused functions
+          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
+
+          # defp is reachable if used, defmacrop only if directly invoked
+          private_sigs = if kind == :defp, do: used_sigs, else: reachable_sigs
+
+          if is_map_key(private_sigs, fun_arity) do
+            {unreachable, context}
+          else
+            {[fun_arity | unreachable], context}
+          end
+      end)
+
+    {types, unreachable}
+  end
+
+  # Infers the signatures of public functions of an already compiled module.
+  # Private functions are only traversed when invoked, as they were already
+  # checked for usage during compilation.
+  @doc false
+  def infer_signatures(module, file, attrs, defs, cache) do
+    env = :elixir_types_env.new()
+
+    {types, _private, _context, _stack, _finder} =
+      infer_definitions(module, file, attrs, defs, env, cache)
+
+    types
+  end
+
+  defp infer_definitions(module, file, attrs, defs, env, {_, cache}) do
     # We don't care about inferring signatures for protocols,
     # those will be replaced anyway. There is also nothing to
     # infer if there is no cache system, we only do traversals.
@@ -44,7 +93,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
       cache != nil and
         not protocol?(attrs)
 
-    impl = impl_for(attrs)
+    impl = impl_for(attrs, env)
 
     finder =
       fn fun_arity ->
@@ -75,9 +124,10 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
     stack = stack(:infer, file, module, {:__info__, 1}, env, cache, handler)
 
-    # In case there are loops, the other we traverse matters,
-    # so we sort the definitions for determinism
-    {types, private, %{local_sigs: reachable_sigs} = context} =
+    # In case there are loops, the order we traverse matters,
+    # so we sort the definitions for determinism. Macros are traversed
+    # too, so signatures are the same whenever they are inferred.
+    {types, private, context} =
       for {fun_arity, kind, meta, _clauses} = def <- Enum.sort(defs),
           reduce: {[], [], context()} do
         {types, private, context} when kind in [:def, :defmacro] ->
@@ -98,34 +148,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
           {types, [def | private], context}
       end
 
-    # Now traverse all used privates to find any other private that have been used by them.
-    context =
-      %{local_sigs: used_sigs} =
-      for fun_arity <- used_private, reduce: context do
-        context ->
-          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
-          context
-      end
-
-    {unreachable, _context} =
-      Enum.reduce(private, {[], context}, fn
-        {fun_arity, kind, meta, _clauses}, {unreachable, context} ->
-          warn_unused_def(fun_arity, kind, meta, used_sigs, env)
-
-          # Find anything undefined within unused functions
-          {_kind, _inferred, context} = local_handler([], fun_arity, stack, context, finder)
-
-          # defp is reachable if used, defmacrop only if directly invoked
-          private_sigs = if kind == :defp, do: used_sigs, else: reachable_sigs
-
-          if is_map_key(private_sigs, fun_arity) do
-            {unreachable, context}
-          else
-            {[fun_arity | unreachable], context}
-          end
-      end)
-
-    {Map.new(types), unreachable}
+    {Map.new(types), private, context, stack, finder}
   end
 
   defp infer_mode(kind, infer_signatures?) do
@@ -136,11 +159,15 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
     List.keymember?(attrs, :__protocol__, 0)
   end
 
-  defp impl_for(attrs) do
+  defp impl_for(attrs, _env) do
     case List.keyfind(attrs, :__impl__, 0) do
       {:__impl__, [protocol: protocol, for: for]} ->
-        if Code.ensure_loaded?(protocol) and function_exported?(protocol, :behaviour_info, 1) do
-          {for, protocol.behaviour_info(:callbacks)}
+        if Code.ensure_loaded?(protocol) and function_exported?(protocol, :__protocol__, 1) do
+          # ElixirTypes: the struct comes from the compiled module.
+          type = ElixirTypes.Vendored.Module.Types.Of.impl(for)
+
+          domain = Descr.dynamic(type)
+          {for, protocol.__protocol__(:functions), domain}
         else
           nil
         end
@@ -151,12 +178,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   end
 
   defp default_domain(mode, def, {_, arity} = fun_arity, impl) do
-    with {for, callbacks} <- impl,
+    with {for, callbacks, domain} <- impl,
          true <- fun_arity in callbacks do
-      args = [
-        Descr.dynamic(ElixirTypes.Vendored.Elixir1_20.Module.Types.Of.impl(for))
-        | List.duplicate(Descr.dynamic(), arity - 1)
-      ]
+      args = [domain | List.duplicate(Descr.dynamic(), arity - 1)]
 
       {_fun_arity, kind, meta, clauses} = def
 
@@ -175,7 +199,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
     env = %{env | function: stack.function, file: stack.file}
     tuple = {reason, {fun, arity}, stack.module}
 
-    ElixirTypes.Vendored.Elixir1_20.CompilerSupport.checker_error(
+    ElixirTypes.Vendored.CompilerSupport.checker_error(
       Helpers.with_span(meta, fun),
       env,
       __MODULE__,
@@ -196,7 +220,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
             :ok
 
           false ->
-            ElixirTypes.Vendored.Elixir1_20.CompilerSupport.file_warn(
+            ElixirTypes.Vendored.CompilerSupport.file_warn(
               meta,
               env,
               __MODULE__,
@@ -211,7 +235,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
         case min_reachable_default(max, min, :none, name, used) do
           :none ->
-            ElixirTypes.Vendored.Elixir1_20.CompilerSupport.file_warn(
+            ElixirTypes.Vendored.CompilerSupport.file_warn(
               meta,
               env,
               __MODULE__,
@@ -222,7 +246,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
             :ok
 
           ^max ->
-            ElixirTypes.Vendored.Elixir1_20.CompilerSupport.file_warn(
+            ElixirTypes.Vendored.CompilerSupport.file_warn(
               meta,
               env,
               __MODULE__,
@@ -230,7 +254,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
             )
 
           diff ->
-            ElixirTypes.Vendored.Elixir1_20.CompilerSupport.file_warn(
+            ElixirTypes.Vendored.CompilerSupport.file_warn(
               meta,
               env,
               __MODULE__,
@@ -257,7 +281,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
   @doc false
   def warnings(module, file, attrs, defs, no_warn_undefined, cache) do
-    impl = impl_for(attrs)
+    impl = impl_for(attrs, nil)
 
     finder = fn fun_arity ->
       case :lists.keyfind(fun_arity, 1, defs) do
@@ -271,7 +295,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
     context =
       Enum.reduce(defs, context(), fn {fun_arity, _kind, meta, _clauses} = def, context ->
-        # Optimized version of finder, since we already the definition
+        # Optimized version of finder, since we already have the definition
         finder = fn _ -> default_domain(:dynamic, def, fun_arity, impl) end
         {_kind, _inferred, context} = local_handler(meta, fun_arity, stack, context, finder)
         context
@@ -290,27 +314,23 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
       context ->
         {_kind, info, mapping} = Map.fetch!(context.local_sigs, fun_arity)
 
-        if pending != [] do
-          {used_indexes, unused_indexes} =
-            Enum.reduce(mapping, {[], []}, fn {clause_index, type_index},
-                                              {used_indexes, unused_indexes} ->
-              if type_index in pending and not skip_unused_clause?(info, type_index) do
-                {used_indexes, [clause_index | unused_indexes]}
-              else
-                {[clause_index | used_indexes], unused_indexes}
-              end
-            end)
-
-          unused_indexes = Enum.uniq(unused_indexes) -- used_indexes
-
-          Enum.reduce(unused_indexes, context, fn clause_index, context ->
-            {meta, _args, _guards, _body} = Enum.fetch!(clauses, clause_index)
-            stack = %{stack | function: fun_arity}
-            Helpers.warn(__MODULE__, {:unused_clause, kind, fun_arity}, meta, stack, context)
+        {used_indexes, unused_indexes} =
+          Enum.reduce(mapping, {[], []}, fn {clause_index, type_index},
+                                            {used_indexes, unused_indexes} ->
+            if type_index in pending and not skip_unused_clause?(info, type_index) do
+              {used_indexes, [clause_index | unused_indexes]}
+            else
+              {[clause_index | used_indexes], unused_indexes}
+            end
           end)
-        else
-          context
-        end
+
+        unused_indexes = Enum.uniq(unused_indexes) -- used_indexes
+
+        Enum.reduce(unused_indexes, context, fn clause_index, context ->
+          {meta, _args, _guards, _body} = Enum.fetch!(clauses, clause_index)
+          stack = %{stack | function: fun_arity} |> with_file_meta(meta)
+          Helpers.warn(__MODULE__, {:unused_clause, kind, fun_arity}, meta, stack, context)
+        end)
     end
   end
 
@@ -338,11 +358,11 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
       local_sigs ->
         case finder.(fun_arity) do
-          {mode, {fun_arity, kind, meta, clauses}, expected} ->
+          {mode, {fun_arity, kind, _meta, clauses}, expected} ->
             context = put_in(context.local_sigs, Map.put(local_sigs, fun_arity, kind))
 
             {inferred, mapping, context} =
-              local_handler(mode, fun_arity, kind, meta, clauses, expected, stack, context)
+              local_handler(mode, fun_arity, kind, clauses, expected, stack, context)
 
             context =
               update_in(context.local_sigs, &Map.put(&1, fun_arity, {kind, inferred, mapping}))
@@ -355,19 +375,22 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
     end
   end
 
-  defp local_handler(:traverse, {_, arity}, _kind, _meta, clauses, _expected, stack, context) do
+  defp local_handler(:traverse, {_, arity} = fun_arity, _kind, clauses, _expected, stack, context) do
+    stack = %{stack | function: fun_arity}
+
     context =
-      Enum.reduce(clauses, context, fn {_meta, _args, _guards, body}, context ->
-        ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse.of_expr(body, stack, context)
+      Enum.reduce(clauses, context, fn {meta, _args, _guards, body}, context ->
+        stack = with_file_meta(stack, meta)
+        ElixirTypes.Vendored.Module.Types.Traverse.of_expr(body, stack, context)
       end)
 
     inferred = {:infer, nil, [{List.duplicate(Descr.term(), arity), Descr.dynamic()}]}
     {inferred, [{0, 0}], context}
   end
 
-  defp local_handler(mode, fun_arity, kind, meta, clauses, expected, stack, context) do
+  defp local_handler(mode, fun_arity, kind, clauses, expected, stack, context) do
     {fun, _arity} = fun_arity
-    stack = stack |> fresh_stack(mode, fun_arity) |> with_file_meta(meta)
+    stack = fresh_stack(stack, mode, fun_arity)
     base_info = {:def, kind, fun, expected}
 
     case clauses do
@@ -380,13 +403,14 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   end
 
   defp default_local_handler(meta, args, body, base_info, kind, fun, expected, stack, context) do
+    stack = with_file_meta(stack, meta)
     guards = []
     previous = Pattern.init_previous()
     fresh_context = fresh_context(context)
     info = {base_info, args, guards}
 
     try do
-      {trees, _, _, _, head_context} =
+      {trees, _, _, _, _, head_context} =
         Pattern.of_head(args, guards, expected, previous, info, meta, stack, fresh_context)
 
       # Compute the intersected arrows from the function call
@@ -424,7 +448,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
           _ ->
             inferred
             |> Enum.map(fn {args, _} -> args end)
-            |> Enum.zip_with(fn types -> Enum.reduce(types, &Descr.union/2) end)
+            |> Enum.zip_with(fn types -> Enum.reduce(types, &Descr.opt_union/2) end)
         end
 
       {{:infer, domain, Enum.reverse(inferred)}, mapping, restore_context(body_context, context)}
@@ -435,15 +459,15 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   end
 
   defp infer_local_handler(clauses, base_info, kind, fun, expected, stack, context) do
-    {_, _, _, domain, mapping, clauses_types, clauses_context} =
-      Enum.reduce(clauses, {0, 0, Pattern.init_previous(), [], [], [], context}, fn
-        {meta, args, guards, body},
-        {index, total, previous, domain, mapping, inferred, acc_context} ->
+    {_, clauses_types, clauses_context} =
+      Enum.reduce(clauses, {Pattern.init_previous(), [], context}, fn
+        {meta, args, guards, body}, {previous, inferred, acc_context} ->
+          stack = with_file_meta(stack, meta)
           fresh_context = fresh_context(acc_context)
           info = {base_info, args, guards}
 
           try do
-            {trees, _precise?, head_no_previous_args_types, previous, head_context} =
+            {trees, precise?, _errored?, head_no_previous_args_types, previous, head_context} =
               Pattern.of_head(args, guards, expected, previous, info, meta, stack, fresh_context)
 
             {return_type, context} =
@@ -451,31 +475,25 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
             args_types = Pattern.of_domain(trees, stack, context)
 
-            {type_index, inferred} =
-              add_inferred(inferred, args_types, return_type, total - 1, [])
-
-            domain =
-              case domain do
-                [] ->
-                  args_types
-
-                _ ->
-                  head_args_types = Pattern.of_domain(trees, stack, head_context)
-                  compute_domain(args_types, head_args_types, head_no_previous_args_types, domain)
+            head_args_types =
+              case inferred do
+                [] -> nil
+                _ -> Pattern.of_domain(trees, stack, head_context)
               end
 
-            if type_index == -1 do
-              mapping = [{index, total} | mapping]
-              {index + 1, total + 1, previous, domain, mapping, inferred, context}
-            else
-              mapping = [{index, type_index} | mapping]
-              {index + 1, total, previous, domain, mapping, inferred, context}
-            end
+            args_triplet = {args_types, head_args_types, head_no_previous_args_types}
+            inferred = [{args_triplet, return_type, precise?} | inferred]
+            {previous, inferred, context}
           rescue
             e ->
               internal_error!(e, __STACKTRACE__, kind, meta, fun, args, guards, body, stack)
           end
       end)
+
+    {clauses_types, mapping, domain} =
+      clauses_types
+      |> Enum.reverse()
+      |> group_clauses()
 
     domain =
       case clauses_types do
@@ -483,8 +501,71 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
         _ -> domain
       end
 
-    inferred = {:infer, domain, Enum.reverse(clauses_types)}
+    inferred = {:infer, domain, clauses_types}
     {inferred, mapping, restore_context(clauses_context, context)}
+  end
+
+  defp group_clauses(clauses) do
+    {_, all_clauses, filtered_clauses, non_empty?} =
+      Enum.reduce(clauses, {0, [], [], false}, fn
+        {_args_triplet, return, precise?} = clause,
+        {index, all_clauses, filtered_clauses, non_empty?} ->
+          empty? = Descr.empty?(return)
+          indexed_clause = {clause, index}
+
+          filtered_clauses =
+            if precise? and empty? do
+              filtered_clauses
+            else
+              [indexed_clause | filtered_clauses]
+            end
+
+          {index + 1, [indexed_clause | all_clauses], filtered_clauses, non_empty? or not empty?}
+      end)
+
+    clauses =
+      if non_empty? do
+        Enum.reverse(filtered_clauses)
+      else
+        Enum.reverse(all_clauses)
+      end
+
+    [
+      {{{args, _head_args, _head_no_previous_args}, _return, _precise?}, _index}
+      | clauses_tail
+    ] = clauses
+
+    domain =
+      Enum.reduce(clauses_tail, args, fn
+        {{{args, head_args, head_no_previous_args}, _return, _precise?}, _index}, domain ->
+          compute_domain(args, head_args, head_no_previous_args, domain)
+      end)
+
+    # Clauses with the same arguments are merged by unioning their returns.
+    # We index them by arguments to avoid a quadratic lookup on functions
+    # with many clauses.
+    {total, mapping, inferred, _indexes} =
+      Enum.reduce(clauses, {0, [], %{}, %{}}, fn
+        {{{args, _head_args, _head_no_previous_args}, return, _precise?}, index},
+        {total, mapping, inferred, indexes} ->
+          case indexes do
+            %{^args => type_index} ->
+              %{^type_index => {_, existing_return}} = inferred
+
+              inferred = %{
+                inferred
+                | type_index => {args, Descr.opt_union(existing_return, return)}
+              }
+
+              {total, [{index, type_index} | mapping], inferred, indexes}
+
+            %{} ->
+              inferred = Map.put(inferred, total, {args, return})
+              {total + 1, [{index, total} | mapping], inferred, Map.put(indexes, args, total)}
+          end
+      end)
+
+    {Enum.map(0..(total - 1)//1, &Map.fetch!(inferred, &1)), mapping, domain}
   end
 
   defp compute_domain(
@@ -501,7 +582,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
       # the domain is computed by unioning their inferred types. However, their
       # inferred types often have the different of the previous clauses:
       #
-      #     union(r3 ^ (c3 - c2 - c1), r2 ^ (c2 - c1), r1 ^ c1)
+      #     opt_union(r3 ^ (c3 - c2 - c1), r2 ^ (c2 - c1), r1 ^ c1)
       #
       # Where `rN` represents the refinement in every function body.
       #
@@ -532,9 +613,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
       # Furthermore, the signature used in type checking is not refined in any way,
       # so type checking is still sound.
       if arg == head_arg do
-        Descr.union(Descr.upper_bound(no_prev_arg), d)
+        Descr.opt_union(Descr.upper_bound(no_prev_arg), d)
       else
-        Descr.union(arg, d)
+        Descr.opt_union(arg, d)
       end
       | compute_domain(args_types, head_args_types, no_prev_args_types, domain)
     ]
@@ -545,7 +626,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   # We check for term equality of types as an optimization
   # to reduce the amount of check we do at runtime.
   defp add_inferred([{args, existing_return} | tail], args, return, index, acc),
-    do: {index, Enum.reverse(acc, [{args, Descr.union(existing_return, return)} | tail])}
+    do: {index, Enum.reverse(acc, [{args, Descr.opt_union(existing_return, return)} | tail])}
 
   defp add_inferred([head | tail], args, return, index, acc),
     do: add_inferred(tail, args, return, index - 1, [head | acc])
@@ -597,12 +678,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   # Allow exactly one differing argument. That one position is widened
   # with union/2. A second difference means the clauses must stay separate.
   defp union_args([existing_arg | existing], [arg | args], acc, false) do
-    union_args(existing, args, [Descr.union(existing_arg, arg) | acc], true)
+    union_args(existing, args, [Descr.opt_union(existing_arg, arg) | acc], true)
   end
 
   defp union_args([_ | _], [_ | _], _acc, true), do: nil
 
-  # In theory fully equal args are merged on add_inferred
+  # In theory fully equal args are merged when inferring
   defp union_args([], [], acc, _changed?), do: Enum.reverse(acc)
 
   defp with_file_meta(stack, meta) do
@@ -667,7 +748,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
       mode: mode,
       # The function for handling local calls
       local_handler: handler,
-      # Reverse arrow handling (nil | :cache | :use)
+      # Reverse arrow handling (nil | :cache | {:except_none, changed} | :include_none),
+      # where changed is nil or, when replaying assignments, the variables which changed
       reverse_arrow: nil
     }
   end
@@ -701,15 +783,22 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   end
 
   defp fresh_context(context) do
-    %{context | vars: %{}, failed: false, reverse_arrows: %{}}
+    %{context | vars: %{}, subpatterns: %{}, failed: false, reverse_arrows: %{}}
   end
 
   defp restore_context(later_context, %{
          vars: vars,
+         subpatterns: subpatterns,
          failed: failed,
          reverse_arrows: reverse_arrows
        }) do
-    %{later_context | vars: vars, failed: failed, reverse_arrows: reverse_arrows}
+    %{
+      later_context
+      | vars: vars,
+        subpatterns: subpatterns,
+        failed: failed,
+        reverse_arrows: reverse_arrows
+    }
   end
 
   ## Diagnostics
@@ -792,12 +881,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
   # it infers on the way.
   @doc false
   def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
-    alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+    alias ElixirTypes.Vendored.CompilerSupport
 
     {infer_signatures?, _finder, stack} = query_setup(module, file, attrs, defs, env, cache)
     {_, kind, meta, _clauses} = def = :lists.keyfind(fun_arity, 1, defs)
 
-    case default_domain(infer_mode(kind, infer_signatures?), def, fun_arity, impl_for(attrs)) do
+    case default_domain(infer_mode(kind, infer_signatures?), def, fun_arity, impl_for(attrs, env)) do
       {:traverse, _def, _expected} ->
         {:error, :no_types}
 
@@ -820,7 +909,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
                                                               previous ->
                 info = {base_info, args, guards}
 
-                {_trees, _precise?, _args_types, previous, _context} =
+                {_trees, _precise?, _errored?, _args_types, previous, _context} =
                   Pattern.of_head(args, guards, expected, previous, info, meta, stack, context)
 
                 previous
@@ -831,7 +920,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
             {body_context, observed} =
               CompilerSupport.observing(fn ->
-                {_trees, _precise?, _args_types, _previous, head_context} =
+                {_trees, _precise?, _errored?, _args_types, _previous, head_context} =
                   Pattern.of_head(args, guards, expected, previous, info, meta, stack, context)
 
                 {_return, body_context} =
@@ -847,13 +936,13 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types do
 
   # The finder and stack of infer/7.
   defp query_setup(module, file, attrs, defs, env, {_, cache}) do
-    alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+    alias ElixirTypes.Vendored.CompilerSupport
 
     infer_signatures? =
       cache != nil and
         not protocol?(attrs)
 
-    impl = impl_for(attrs)
+    impl = impl_for(attrs, env)
 
     finder =
       fn fun_arity ->

@@ -2,23 +2,18 @@ defmodule ElixirTypes.CompilerSnapshot do
   @moduledoc """
   The vendored Elixir type checker that the package uses.
 
-  The package vendors the Elixir v1.20 type checker under a private namespace.
+  The package vendors the Elixir type checker under a private namespace.
   This module keeps the snapshot choice in one place and exposes the same data
   contracts that the compiler type checker uses.
   """
 
-  alias ElixirTypes.Vendored.Elixir1_20.Module.Types
-
-  @snapshot :elixir_1_20
-
-  @spec snapshot() :: atom()
-  def snapshot, do: @snapshot
+  alias ElixirTypes.Vendored.Module.Types
 
   @doc """
   Return the `ExCk` chunk version that the snapshot reads and writes.
   """
   @spec checker_version() :: atom()
-  def checker_version, do: :elixir_checker_v8
+  def checker_version, do: :elixir_checker_v13
 
   @doc """
   Return the signature the type core defines for a remote function.
@@ -28,7 +23,7 @@ defmodule ElixirTypes.CompilerSnapshot do
   """
   @spec builtin_signature(module(), atom(), arity()) :: term()
   def builtin_signature(module, function, arity) do
-    ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply.signature(module, function, arity)
+    ElixirTypes.Vendored.Module.Types.Apply.signature(module, function, arity)
   end
 
   @doc """
@@ -83,7 +78,7 @@ defmodule ElixirTypes.CompilerSnapshot do
   def infer_expr(ast, env_or_options \\ nil, options \\ [])
 
   def infer_expr(ast, %Macro.Env{} = env, options) do
-    {ast, env} = ElixirTypes.Vendored.Elixir1_20.CompilerSupport.expand(ast, env)
+    {ast, env} = ElixirTypes.Vendored.CompilerSupport.expand(ast, env)
 
     infer_expr(
       ast,
@@ -121,15 +116,15 @@ defmodule ElixirTypes.CompilerSnapshot do
   @doc """
   Return the descriptor module for the selected compiler snapshot.
   """
-  def descriptor_module, do: ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr
+  def descriptor_module, do: ElixirTypes.Vendored.Module.Types.Descr
 
   @doc """
   Return the expression module for the selected compiler snapshot.
   """
-  def expression_module, do: ElixirTypes.Vendored.Elixir1_20.Module.Types.Expr
+  def expression_module, do: ElixirTypes.Vendored.Module.Types.Expr
 
   @doc """
   Return the pattern module for the selected compiler snapshot.
   """
-  def pattern_module, do: ElixirTypes.Vendored.Elixir1_20.Module.Types.Pattern
+  def pattern_module, do: ElixirTypes.Vendored.Module.Types.Pattern
 end

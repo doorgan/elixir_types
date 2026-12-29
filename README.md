@@ -32,14 +32,16 @@ iex> {:ok, signature} = ElixirTypes.signature(Enum, :count, 1)
 iex> for {arguments, return} <- signature.clauses do
 ...>   {Enum.map(arguments, &to_string/1), to_string(return)}
 ...> end
-[{["list(term())"], "integer()"}, {["term()"], "dynamic()"}]
+[
+  {["list(term())"], "integer()"},
+  {["not empty_list() and not non_empty_list(term(), term())"], "dynamic()"}
+]
 ```
 
 `signature.source` tells you where the signature came from:
 
 - `:builtin` - it is defined by the type checker, like the `:erlang` BIFs.
-- `:chunk` - the compiler stored it in the module's `ExCk` chunk, which is
-  the case for modules compiled with Elixir 1.20.
+- `:chunk` - the compiler stored it in the module's `ExCk` chunk.
 - `:debug_info` - it was inferred from the module's debug info.
 
 ### Types at a position
@@ -166,4 +168,4 @@ Licensed under the Apache License, Version 2.0. See `LICENSE`.
 The vendored expander and type checker are source code from the
 [Elixir project](https://github.com/elixir-lang/elixir), copyright The
 Elixir Team and Plataformatec, also licensed under the Apache License 2.0.
-See `NOTICE` for the list of files and how they differ from Elixir v1.20.0.
+See `NOTICE` for the list of files and how they differ from Elixir.

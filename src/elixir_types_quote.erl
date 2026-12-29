@@ -2,9 +2,9 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_quote).
+-module(elixir_types_quote).
 
 -feature(maybe_expr, enable).
 
@@ -13,10 +13,10 @@
 %% Quote callbacks (appear in code, must be handled by the type system)
 -export([dot/5, tail_list/3, list/2, unquote/1, validate_quote/1, validate_runtime/2, shallow_validate_ast/1]).
 
--include("elixir_types_1_20.hrl").
+-include("elixir_types.hrl").
 -define(defs(Kind), Kind == def; Kind == defp; Kind == defmacro; Kind == defmacrop; Kind == '@').
 -define(lexical(Kind), Kind == import; Kind == alias; Kind == require).
--compile({inline, [keyfind/2, keystore/3, keydelete/2, keynew/3, do_tuple_linify/6]}).
+-compile({inline, [keyfind/2, keystore/3, keydelete/2, keynew/3, do_tuple_linify/7]}).
 
 -record(elixir_quote, {
   line=false,
@@ -43,13 +43,15 @@ fun_to_quoted(Function) ->
 
 has_unquotes(Ast) -> has_unquotes(Ast, 0).
 
-has_unquotes({quote, _, [Child]}, QuoteLevel) ->
-  has_unquotes(Child, QuoteLevel + 1);
-has_unquotes({quote, _, [QuoteOpts, Child]}, QuoteLevel) ->
-  case disables_unquote(QuoteOpts) of
-    true -> false;
-    _ -> has_unquotes(Child, QuoteLevel + 1)
+has_unquotes({quote, Meta, [Opts]}, QuoteLevel) when is_list(Opts) ->
+  case lists:keytake(do, 1, Opts) of
+    {value, Do, QuoteOpts} ->
+      has_unquotes({quote, Meta, [QuoteOpts, [Do]]}, QuoteLevel);
+    false -> has_unquotes(Opts, QuoteLevel)
   end;
+has_unquotes({quote, _, [QuoteOpts, Child]}, QuoteLevel) ->
+  has_unquotes(QuoteOpts, QuoteLevel) orelse
+    (not disables_unquote(QuoteOpts) andalso has_unquotes(Child, QuoteLevel + 1));
 has_unquotes({Unquote, _, [Child]}, QuoteLevel)
   when Unquote == unquote; Unquote == unquote_splicing ->
   case QuoteLevel of
@@ -91,9 +93,13 @@ linify(Line, Key, Exprs) when is_integer(Line) ->
         end
     end,
 
-  do_linify(Fun, Exprs, nil, false).
+  {Linified, []} = do_linify(Fun, Exprs, nil, false, []),
+  Linified.
 
 %% Same as linify but also considers the context counter and generated.
+%% Returns the linified expression and the names of the variables
+%% that received the counter, which are the variables defined by the
+%% expansion itself.
 linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) ->
   Line = ?line(ContextMeta),
 
@@ -104,45 +110,68 @@ linify_with_context_counter(ContextMeta, Var, Exprs) when is_list(ContextMeta) -
     true -> fun(Meta) -> keynew(line, Meta, Line) end
   end,
 
-  do_linify(Fun, Exprs, Var, Generated).
+  do_linify(Fun, Exprs, Var, Generated, []).
 
-do_linify(Fun, {quote, Meta, [_ | _] = Args}, {Receiver, Counter} = Var, Gen)
+do_linify(Fun, {quote, Meta, [_ | _] = Args}, {Receiver, Counter} = Var, Gen, Acc)
     when is_list(Meta) ->
   NewMeta =
     case keyfind(context, Meta) == {context, Receiver} of
       true -> keynew(counter, Meta, Counter);
       false -> Meta
     end,
-  do_tuple_linify(Fun, NewMeta, quote, Args, Var, Gen);
+  do_tuple_linify(Fun, NewMeta, quote, Args, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Meta, Receiver}, {Receiver, Counter} = Var, Gen)
+do_linify(Fun, {Left, Meta, Receiver}, {Receiver, Counter} = Var, Gen, Acc)
     when is_atom(Left), is_list(Meta), Left /= '_' ->
-  do_tuple_linify(Fun, keynew(counter, Meta, Counter), Left, Receiver, Var, Gen);
+  case lists:keymember(counter, 1, Meta) of
+    true -> do_tuple_linify(Fun, Meta, Left, Receiver, Var, Gen, Acc);
+    false -> do_tuple_linify(Fun, [{counter, Counter} | Meta], Left, Receiver, Var, Gen, [Left | Acc])
+  end;
 
-do_linify(Fun, {Lexical, Meta, [_ | _] = Args}, {_, Counter} = Var, Gen)
-    when ?lexical(Lexical); Lexical == '__aliases__' ->
-  do_tuple_linify(Fun, keynew(counter, Meta, Counter), Lexical, Args, Var, Gen);
+%% Only nodes that come from a quote receive the expansion counter.
+%% Quoted lexical directives carry a context and quoted aliases carry
+%% the alias annotation. Caller nodes spliced via unquote have neither.
+do_linify(Fun, {Lexical, Meta, [_ | _] = Args}, {_, Counter} = Var, Gen, Acc)
+    when ?lexical(Lexical) ->
+  NewMeta =
+    case lists:keymember(context, 1, Meta) of
+      true -> keynew(counter, Meta, Counter);
+      false -> Meta
+    end,
+  do_tuple_linify(Fun, NewMeta, Lexical, Args, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Meta, Right}, Var, Gen) when is_list(Meta) ->
-  do_tuple_linify(Fun, Meta, Left, Right, Var, Gen);
+do_linify(Fun, {'__aliases__', Meta, [_ | _] = Args}, {_, Counter} = Var, Gen, Acc) ->
+  NewMeta =
+    case lists:keymember(alias, 1, Meta) of
+      true -> keynew(counter, Meta, Counter);
+      false -> Meta
+    end,
+  do_tuple_linify(Fun, NewMeta, '__aliases__', Args, Var, Gen, Acc);
 
-do_linify(Fun, {Left, Right}, Var, Gen) ->
-  {do_linify(Fun, Left, Var, Gen), do_linify(Fun, Right, Var, Gen)};
+do_linify(Fun, {Left, Meta, Right}, Var, Gen, Acc) when is_list(Meta) ->
+  do_tuple_linify(Fun, Meta, Left, Right, Var, Gen, Acc);
 
-do_linify(Fun, List, Var, Gen) when is_list(List) ->
-  [do_linify(Fun, X, Var, Gen) || X <- List];
+do_linify(Fun, {Left, Right}, Var, Gen, Acc) ->
+  {NewLeft, LeftAcc} = do_linify(Fun, Left, Var, Gen, Acc),
+  {NewRight, RightAcc} = do_linify(Fun, Right, Var, Gen, LeftAcc),
+  {{NewLeft, NewRight}, RightAcc};
 
-do_linify(_, Else, _, _Gen) -> Else.
+do_linify(Fun, List, Var, Gen, Acc) when is_list(List) ->
+  lists:mapfoldl(fun(X, XAcc) -> do_linify(Fun, X, Var, Gen, XAcc) end, Acc, List);
 
-do_tuple_linify(Fun, Meta, Left, Right, Var, Gen) ->
+do_linify(_, Else, _, _Gen, Acc) -> {Else, Acc}.
+
+do_tuple_linify(Fun, Meta, Left, Right, Var, Gen, Acc) ->
   {NewMeta, NewGen} =
     case keyfind(stop_generated, Meta) of
       {stop_generated, true} -> {keydelete(stop_generated, Meta), false};
-      _ when Gen -> {elixir_types_1_20_utils:generated(Meta), Gen};
+      _ when Gen -> {elixir_types_utils:generated(Meta), Gen};
       _ -> {Meta, Gen}
     end,
 
-  {do_linify(Fun, Left, Var, NewGen), Fun(NewMeta), do_linify(Fun, Right, Var, NewGen)}.
+  {NewLeft, LeftAcc} = do_linify(Fun, Left, Var, NewGen, Acc),
+  {NewRight, RightAcc} = do_linify(Fun, Right, Var, NewGen, LeftAcc),
+  {{NewLeft, Fun(NewMeta), NewRight}, RightAcc}.
 
 %% Escaping
 
@@ -328,7 +357,7 @@ quote(Expr, Q) ->
 %% quote/unquote
 
 do_quote({quote, Meta, [Arg]}, Q) when is_list(Meta) ->
-  TArg = do_quote(Arg, Q#elixir_quote{unquote=false}),
+  TArg = do_quote_opts(Arg, Q),
 
   NewMeta = case Q of
     #elixir_quote{op=quote, context=Context} -> keystore(context, Meta, Context);
@@ -359,7 +388,7 @@ do_quote({unquote, Meta, [Expr]}, #elixir_quote{unquote=true, validate=Validate}
 do_quote({'__aliases__', Meta, [H | T]}, #elixir_quote{aliases_hygiene=(#{}=E)} = Q)
      when is_list(Meta), is_atom(H), H /= 'Elixir' ->
   Annotation =
-    case elixir_types_1_20_aliases:expand(Meta, [H | T], E, true) of
+    case elixir_types_aliases:expand(Meta, [H | T], E, true) of
       Atom when is_atom(Atom) -> Atom;
       Aliases when is_list(Aliases) -> false
     end,
@@ -390,7 +419,7 @@ do_quote({{'.', Meta, [Left, unquote]}, _, [Expr]}, #elixir_quote{unquote=true} 
 do_quote({'&', Meta, [{'/', _, [{F, _, C}, A]}] = Args},
   #elixir_quote{imports_hygiene=(#{}=E)} = Q) when is_atom(F), is_integer(A), is_atom(C), is_list(Meta) ->
   NewMeta =
-    case elixir_types_1_20_dispatch:find_import(Meta, F, A, E) of
+    case elixir_types_dispatch:find_import(Meta, F, A, E) of
       false ->
         Meta;
 
@@ -443,9 +472,16 @@ do_quote([H | T], Q) ->
 do_quote(Other, _) ->
   Other.
 
+do_quote_opts([{do, _} = Do | Rest], Q) ->
+  [do_quote(Do, Q#elixir_quote{unquote=false}) | do_quote_opts(Rest, Q)];
+do_quote_opts([Opt | Rest], Q) ->
+  [do_quote(Opt, Q) | do_quote_opts(Rest, Q)];
+do_quote_opts(Other, Q) ->
+  do_quote(Other, Q#elixir_quote{unquote=false}).
+
 import_meta(Meta, Name, Arity, Q, E) ->
   case (keyfind(imports, Meta) == false) andalso
-      elixir_types_1_20_dispatch:find_imports(Meta, Name, E) of
+      elixir_types_dispatch:find_imports(Meta, Name, E) of
     [_ | _] = Imports ->
       trace_import_quoted(Imports, Meta, Name, E),
       keystore(imports, keystore(context, Meta, Q#elixir_quote.context), Imports);
@@ -459,7 +495,7 @@ import_meta(Meta, Name, Arity, Q, E) ->
 
 trace_import_quoted([{Arity, Mod} | Imports], Meta, Name, E) ->
   {Rest, Arities} = collect_trace_import_quoted(Imports, Mod, [], [Arity]),
-  elixir_types_1_20_env:trace({imported_quoted, Meta, Mod, Name, Arities}, E),
+  elixir_types_env:trace({imported_quoted, Meta, Mod, Name, Arities}, E),
   trace_import_quoted(Rest, Meta, Name, E);
 trace_import_quoted([], _Meta, _Name, _E) ->
   ok.

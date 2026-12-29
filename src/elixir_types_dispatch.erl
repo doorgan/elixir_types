@@ -2,18 +2,18 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
 %% Helpers related to dispatching to imports and references.
 %% This module access the information stored on the scope
-%% by elixir_import and therefore assumes it is normalized (ordsets)
--module(elixir_types_1_20_dispatch).
+%% by elixir_types_import and therefore assumes it is normalized (ordsets)
+-module(elixir_types_dispatch).
 -export([dispatch_import/6, dispatch_require/7,
   require_function/5, import_function/4,
   expand_import/7, expand_require/6, check_deprecated/6,
   default_functions/0, default_macros/0, default_requires/0,
   find_import/4, find_imports/3, format_error/1, stop_generated/1]).
--include("elixir_types_1_20.hrl").
+-include("elixir_types.hrl").
 -import(ordsets, [is_element/2]).
 -define(kernel, 'Elixir.Kernel').
 -define(application, 'Elixir.Application').
@@ -25,7 +25,7 @@ default_macros() ->
 default_requires() ->
   ['Elixir.Application', 'Elixir.Kernel'].
 
-%% This is used by elixir_quote. Note we don't record the
+%% This is used by elixir_types_quote. Note we don't record the
 %% import locally because at that point there is no
 %% ambiguity.
 find_import(Meta, Name, Arity, E) ->
@@ -33,13 +33,13 @@ find_import(Meta, Name, Arity, E) ->
 
   case find_import_by_name_arity(Meta, Tuple, [], E) of
     {function, Receiver} ->
-      elixir_types_1_20_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
+      elixir_types_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
       Receiver;
     {macro, Receiver} ->
-      elixir_types_1_20_env:trace({imported_macro, Meta, Receiver, Name, Arity}, E),
+      elixir_types_env:trace({imported_macro, Meta, Receiver, Name, Arity}, E),
       Receiver;
     {ambiguous, _} = Ambiguous ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Ambiguous, Name, Arity});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Ambiguous, Name, Arity});
     _ ->
       false
   end.
@@ -60,26 +60,26 @@ import_function(Meta, Name, Arity, E) ->
   Tuple = {Name, Arity},
   case find_import_by_name_arity(Meta, Tuple, [], E) of
     {function, Receiver} ->
-      elixir_types_1_20_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
-      elixir_types_1_20_import:record(Tuple, Receiver, ?key(E, module), ?key(E, function)),
+      elixir_types_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
+      elixir_types_import:record(Tuple, Receiver, ?key(E, module), ?key(E, function)),
       remote_function(Meta, Receiver, Name, Arity, E);
     {macro, _Receiver} ->
       false;
     {import, Receiver} ->
       require_function(Meta, Receiver, Name, Arity, E);
     {ambiguous, _} = Ambiguous ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Ambiguous, Name, Arity});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Ambiguous, Name, Arity});
     false ->
-      case elixir_types_1_20_import:special_form(Name, Arity) of
+      case elixir_types_import:special_form(Name, Arity) of
         true ->
           false;
         false ->
           Function = ?key(E, function),
 
           case (Function /= nil) andalso (Function /= Tuple) andalso
-                'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':local_for(Meta, Name, Arity, [defmacro, defmacrop], E) of
+                'Elixir.ElixirTypes.Vendored.CompilerSupport':local_for(Meta, Name, Arity, [defmacro, defmacrop], E) of
             false ->
-              elixir_types_1_20_env:trace({local_function, Meta, Name, Arity}, E),
+              elixir_types_env:trace({local_function, Meta, Name, Arity}, E),
               {local, Name, Arity};
             _ ->
               false
@@ -93,14 +93,14 @@ require_function(Meta, Receiver, Name, Arity, E) ->
   case is_macro(Name, Arity, Receiver, Required) of
     true  -> false;
     false ->
-      elixir_types_1_20_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
+      elixir_types_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
       remote_function(Meta, Receiver, Name, Arity, E)
   end.
 
 remote_function(Meta, Receiver, Name, Arity, E) ->
   check_deprecated(function, Meta, Receiver, Name, Arity, E),
 
-  case elixir_types_1_20_rewrite:inline(Receiver, Name, Arity) of
+  case elixir_types_rewrite:inline(Receiver, Name, Arity) of
     {AR, AN} -> {remote, AR, AN, Arity};
     false    -> {remote, Receiver, Name, Arity}
   end.
@@ -120,10 +120,10 @@ dispatch_import(Meta, Name, Args, S, E, Callback) ->
   case expand_import(Meta, Name, Arity, E, [], AllowLocals, true) of
     {macro, Receiver, Expander} ->
       check_deprecated(macro, Meta, Receiver, Name, Arity, E),
-      Caller = elixir_types_1_20_env:to_caller({?line(Meta), S, E}),
+      Caller = elixir_types_env:to_caller({?line(Meta), S, E}),
       expand_quoted(Meta, Receiver, Name, Arity, Expander(stop_generated(Args), Caller), S, E);
     {function, Receiver, NewName} ->
-      case elixir_types_1_20_rewrite:inline(Receiver, NewName, Arity) of
+      case elixir_types_rewrite:inline(Receiver, NewName, Arity) of
         {AR, AN} ->
           Callback({AR, AN});
         false ->
@@ -133,31 +133,37 @@ dispatch_import(Meta, Name, Args, S, E, Callback) ->
     not_found ->
       Callback(local);
     Error ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Error, Name, Arity})
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, {import, Error, Name, Arity})
   end.
 
 stop_generated(Args) ->
-  lists:map(fun
-    ({Call, Meta, Ctx}) when is_list(Meta) -> {Call, [{stop_generated, true} | Meta], Ctx};
-    (Other) -> Other
-  end, Args).
+  lists:map(fun stop_generated_arg/1, Args).
+
+stop_generated_arg({Call, Meta, Ctx}) when is_list(Meta) ->
+  {Call, [{stop_generated, true} | Meta], Ctx};
+stop_generated_arg([Head | Tail]) ->
+  [stop_generated_arg(Head) | stop_generated_arg(Tail)];
+stop_generated_arg({Left, Right}) ->
+  {stop_generated_arg(Left), stop_generated_arg(Right)};
+stop_generated_arg(Other) ->
+  Other.
 
 dispatch_require(Meta, Receiver, Name, Args, S, E, Callback) when is_atom(Receiver) ->
   Arity = length(Args),
 
-  case elixir_types_1_20_rewrite:inline(Receiver, Name, Arity) of
+  case elixir_types_rewrite:inline(Receiver, Name, Arity) of
     {AR, AN} ->
-      elixir_types_1_20_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
+      elixir_types_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
       Callback(AR, AN);
     false ->
       case expand_require(Meta, Receiver, Name, Arity, E, true) of
         {macro, Receiver, Expander} ->
           check_deprecated(macro, Meta, Receiver, Name, Arity, E),
-          Caller = elixir_types_1_20_env:to_caller({?line(Meta), S, E}),
-          expand_quoted(Meta, Receiver, Name, Arity, Expander(Args, Caller), S, E);
+          Caller = elixir_types_env:to_caller({?line(Meta), S, E}),
+          expand_quoted(Meta, Receiver, Name, Arity, Expander(stop_generated(Args), Caller), S, E);
         error ->
           check_deprecated(function, Meta, Receiver, Name, Arity, E),
-          elixir_types_1_20_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
+          elixir_types_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
           Callback(Receiver, Name)
       end
   end;
@@ -182,7 +188,7 @@ expand_import(Meta, Name, Arity, E, Extra, AllowLocals, Trace) ->
     _ ->
       Local = case AllowLocals of
         false -> false;
-        true  -> 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':local_for(Meta, Name, Arity, [defmacro, defmacrop], E);
+        true  -> 'Elixir.ElixirTypes.Vendored.CompilerSupport':local_for(Meta, Name, Arity, [defmacro, defmacrop], E);
         Fun when is_function(Fun, 0) -> Fun()
       end,
 
@@ -198,7 +204,7 @@ expand_import(Meta, Name, Arity, E, Extra, AllowLocals, Trace) ->
 
         %% Dispatch to the local.
         _ ->
-          Trace andalso elixir_types_1_20_env:trace({local_macro, Meta, Name, Arity}, E),
+          Trace andalso elixir_types_env:trace({local_macro, Meta, Name, Arity}, E),
           {macro, Module, expander_macro_fun(Meta, Local, Module, Name, E)}
       end
   end.
@@ -207,25 +213,25 @@ do_expand_import(Result, Meta, Name, Arity, Module, E, Trace) ->
   case Result of
     {function, Receiver} ->
       Trace andalso begin
-        elixir_types_1_20_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
-        elixir_types_1_20_import:record({Name, Arity}, Receiver, Module, ?key(E, function))
+        elixir_types_env:trace({imported_function, Meta, Receiver, Name, Arity}, E),
+        elixir_types_import:record({Name, Arity}, Receiver, Module, ?key(E, function))
       end,
       {function, Receiver, Name};
     {macro, Receiver} ->
       Trace andalso begin
-        elixir_types_1_20_env:trace({imported_macro, Meta, Receiver, Name, Arity}, E),
-        elixir_types_1_20_import:record({Name, Arity}, Receiver, Module, ?key(E, function))
+        elixir_types_env:trace({imported_macro, Meta, Receiver, Name, Arity}, E),
+        elixir_types_import:record({Name, Arity}, Receiver, Module, ?key(E, function))
       end,
       {macro, Receiver, expander_macro_named(Meta, Receiver, Name, Arity, E)};
     {import, Receiver} ->
       case expand_require(true, Meta, Receiver, Name, Arity, E, Trace) of
         {macro, _, _} = Response -> Response;
         error ->
-          Trace andalso elixir_types_1_20_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
+          Trace andalso elixir_types_env:trace({remote_function, Meta, Receiver, Name, Arity}, E),
           {function, Receiver, Name}
       end;
     false when Module == ?kernel ->
-      case elixir_types_1_20_rewrite:inline(Module, Name, Arity) of
+      case elixir_types_rewrite:inline(Module, Name, Arity) of
         {AR, AN} -> {function, AR, AN};
         false -> not_found
       end;
@@ -243,7 +249,7 @@ expand_require(Meta, Receiver, Name, Arity, E, Trace) ->
 expand_require(Required, Meta, Receiver, Name, Arity, E, Trace) ->
   case is_macro(Name, Arity, Receiver, Required) of
     true ->
-      Trace andalso elixir_types_1_20_env:trace({remote_macro, Meta, Receiver, Name, Arity}, E),
+      Trace andalso elixir_types_env:trace({remote_macro, Meta, Receiver, Name, Arity}, E),
       {macro, Receiver, expander_macro_named(Meta, Receiver, Name, Arity, E)};
     false ->
       error
@@ -255,7 +261,7 @@ expander_macro_fun(Meta, Fun, Receiver, Name, E) ->
   fun(Args, Caller) -> expand_macro_fun(Meta, Fun, Receiver, Name, Args, Caller, E) end.
 
 expander_macro_named(Meta, Receiver, Name, Arity, E) ->
-  ProperName  = elixir_types_1_20_utils:macro_name(Name),
+  ProperName  = elixir_types_utils:macro_name(Name),
   ProperArity = Arity + 1,
   Fun         = fun Receiver:ProperName/ProperArity,
   fun(Args, Caller) -> expand_macro_fun(Meta, Fun, Receiver, Name, Args, Caller, E) end.
@@ -266,26 +272,50 @@ expand_macro_fun(Meta, Fun, Receiver, Name, Args, Caller, E) ->
   catch
     Kind:Reason:Stacktrace ->
       Arity = length(Args),
-      MFA  = {Receiver, elixir_types_1_20_utils:macro_name(Name), Arity+1},
+      MFA  = {Receiver, elixir_types_utils:macro_name(Name), Arity+1},
       Info = [{Receiver, Name, Arity, [{file, "expanding macro"}]}, caller(?line(Meta), E)],
       erlang:raise(Kind, Reason, prune_stacktrace(Stacktrace, MFA, Info, {ok, Caller}))
   end.
 
 expand_quoted(Meta, Receiver, Name, Arity, Quoted, S, E) ->
-  Next = 'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':next_counter(?key(E, module)),
+  Next = 'Elixir.ElixirTypes.Vendored.CompilerSupport':next_counter(?key(E, module)),
 
   try
-    ToExpand = elixir_types_1_20_quote:linify_with_context_counter(Meta, {Receiver, Next}, Quoted),
-    elixir_types_1_20_expand:expand(ToExpand, S, E)
+    {ToExpand, Vars} = elixir_types_quote:linify_with_context_counter(Meta, {Receiver, Next}, Quoted),
+    {EExpr, SE, EE} = elixir_types_expand:expand(ToExpand, S, E),
+    {EExpr, prune_counter_vars(Vars, Next, S, SE), EE}
   catch
     Kind:Reason:Stacktrace ->
-      MFA  = {Receiver, elixir_types_1_20_utils:macro_name(Name), Arity+1},
+      MFA  = {Receiver, elixir_types_utils:macro_name(Name), Arity+1},
       Info = [{Receiver, Name, Arity, [{file, "expanding macro"}]}, caller(?line(Meta), E)],
       erlang:raise(Kind, Reason, prune_stacktrace(Stacktrace, MFA, Info, error))
   end.
 
+%% Variables defined by the macro itself have the expansion counter
+%% as their context. Once the expansion is done, nothing else can
+%% refer to them (var! removes the counter), so we remove them.
+%% Otherwise they accumulate, for example, in module bodies with
+%% many macro calls and are copied on every __ENV__. Any code that
+%% needs them, such as a nested defmodule or __ENV__, was expanded
+%% as part of the expansion and has already captured them.
+%%
+%% Variables are only added during expansion, so if the map did
+%% not grow, none of them are there.
+prune_counter_vars([_ | _] = Vars, Counter, #elixir_ex{vars={OldRead, _}},
+                   #elixir_ex{vars={Read, Write}} = S) when map_size(Read) > map_size(OldRead) ->
+  Remove = fun(Map) ->
+    lists:foldl(fun(Name, Acc) -> maps:remove({Name, Counter}, Acc) end, Map, Vars)
+  end,
+  PrunedWrite = case Write of
+    false -> false;
+    _ -> Remove(Write)
+  end,
+  S#elixir_ex{vars={Remove(Read), PrunedWrite}};
+prune_counter_vars(_Vars, _Counter, _OldS, S) ->
+  S.
+
 caller(Line, E) ->
-  elixir_types_1_20_utils:caller(Line, ?key(E, file), ?key(E, module), ?key(E, function)).
+  elixir_types_utils:caller(Line, ?key(E, file), ?key(E, module), ?key(E, function)).
 
 %% Helpers
 
@@ -299,7 +329,7 @@ find_imports_by_name(Name, [{Name, Arity} | Imports], Acc, Mod, Meta, E) ->
   case Acc of
     #{Arity := OtherMod} ->
       Error = {import, {ambiguous, [Mod, OtherMod]}, Name, Arity},
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_error(Meta, E, ?MODULE, Error);
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_error(Meta, E, ?MODULE, Error);
 
     #{} ->
       find_imports_by_name(Name, Imports, Acc#{Arity => Mod}, Mod, Meta, E)
@@ -350,8 +380,8 @@ prune_stacktrace([{_, _, [Caller | _], _} | _], _MFA, Info, {ok, Caller}) ->
 %% We've reached the invoked macro, skip it
 prune_stacktrace([{M, F, A, _} | _], {M, F, A}, Info, _E) ->
   Info;
-%% We've reached the elixir_dispatch internals, skip it with the rest
-prune_stacktrace([{Mod, _, _, _} | _], _MFA, Info, _E) when Mod == elixir_dispatch; Mod == elixir_expand ->
+%% We've reached the elixir_types_dispatch internals, skip it with the rest
+prune_stacktrace([{Mod, _, _, _} | _], _MFA, Info, _E) when Mod == elixir_types_dispatch; Mod == elixir_types_expand ->
   Info;
 prune_stacktrace([H | T], MFA, Info, E) ->
   [H | prune_stacktrace(T, MFA, Info, E)];
@@ -363,16 +393,16 @@ prune_stacktrace([], _MFA, Info, _E) ->
 format_error({import, {conflict, Receiver}, Name, Arity}) ->
   io_lib:format("call to local macro ~ts/~B conflicts with imported ~ts.~ts/~B, "
     "please rename the local macro or remove the conflicting import",
-    [Name, Arity, elixir_types_1_20_aliases:inspect(Receiver), Name, Arity]);
+    [Name, Arity, elixir_types_aliases:inspect(Receiver), Name, Arity]);
 format_error({import, {ambiguous, [Mod1, Mod2 | _]}, Name, Arity}) ->
   io_lib:format("conflicting ~ts/~B import from modules ~ts and ~ts",
-    [Name, Arity, elixir_types_1_20_aliases:inspect(Mod1), elixir_types_1_20_aliases:inspect(Mod2)]);
+    [Name, Arity, elixir_types_aliases:inspect(Mod1), elixir_types_aliases:inspect(Mod2)]);
 format_error({compile_env, Name, Arity}) ->
   io_lib:format("Application.~s/~B is discouraged in the module body, use Application.compile_env/3 instead", [Name, Arity]);
 format_error({deprecated, Mod, '__using__', 1, Message}) ->
-  io_lib:format("use ~s is deprecated. ~s", [elixir_types_1_20_aliases:inspect(Mod), Message]);
+  io_lib:format("use ~s is deprecated. ~s", [elixir_types_aliases:inspect(Mod), Message]);
 format_error({deprecated, Mod, Fun, Arity, Message}) ->
-  io_lib:format("~s.~s/~B is deprecated. ~s",[elixir_types_1_20_aliases:inspect(Mod), Fun, Arity, Message]).
+  io_lib:format("~s.~s/~B is deprecated. ~s",[elixir_types_aliases:inspect(Mod), Fun, Arity, Message]).
 
 %% INTROSPECTION
 
@@ -420,14 +450,13 @@ elixir_imported_macros() ->
   end.
 
 check_deprecated(_, _, erlang, _, _, _) -> ok;
-check_deprecated(_, _, elixir_def, _, _, _) -> ok;
-check_deprecated(_, _, elixir_module, _, _, _) -> ok;
+check_deprecated(_, _, 'Elixir.ElixirTypes.Vendored.CompilerSupport', _, _, _) -> ok;
 check_deprecated(_, _, ?kernel, _, _, _) -> ok;
 check_deprecated(Kind, Meta, ?application, Name, Arity, E) ->
   case E of
     #{module := Module, function := nil}
     when (Module /= nil) or (Kind == macro), (Name == get_env) orelse (Name == fetch_env) orelse (Name == 'fetch_env!') ->
-      'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {compile_env, Name, Arity});
+      'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {compile_env, Name, Arity});
 
     _ ->
       ok
@@ -438,7 +467,7 @@ check_deprecated(Kind, Meta, Receiver, Name, Arity, E) ->
     [_ | _] = Deprecations ->
       case lists:keyfind({Name, Arity}, 1, Deprecations) of
         {_, Message} ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {deprecated, Receiver, Name, Arity, Message});
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {deprecated, Receiver, Name, Arity, Message});
 
         false ->
           false

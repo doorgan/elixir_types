@@ -2,8 +2,7 @@ defmodule ElixirTypes do
   @moduledoc """
   Access to the Elixir type checker outside a compilation.
 
-  The package vendors the Elixir 1.20 type checker and exposes its results.
-  It does not read typespecs and it does not add inference of its own. The
+  The package vendors the Elixir type checker and exposes its results. The
   low-level compiler API is available through `ElixirTypes.CompilerTypes`.
   """
 

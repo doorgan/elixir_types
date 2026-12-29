@@ -22,7 +22,7 @@ defmodule ElixirTypes.Resolver.Code do
 
   alias ElixirTypes.CompilerSnapshot
   alias ElixirTypes.Inference
-  alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+  alias ElixirTypes.Vendored.CompilerSupport
 
   @spec new() :: ElixirTypes.Resolver.t()
   def new do

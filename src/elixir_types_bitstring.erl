@@ -2,15 +2,15 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_bitstring).
+-module(elixir_types_bitstring).
 -export([expand/5, format_error/1, validate_spec/2]).
--import('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport', [function_error/4]).
--include("elixir_types_1_20.hrl").
+-import('Elixir.ElixirTypes.Vendored.CompilerSupport', [function_error/4]).
+-include("elixir_types.hrl").
 
 expand_match(Expr, {S, OriginalS}, E) ->
-  {EExpr, SE, EE} = elixir_types_1_20_expand:expand(Expr, S, E),
+  {EExpr, SE, EE} = elixir_types_expand:expand(Expr, S, E),
   {EExpr, {SE, OriginalS}, EE}.
 
 expand(Meta, Args, S, E, RequireSize) ->
@@ -21,12 +21,12 @@ expand(Meta, Args, S, E, RequireSize) ->
 
       {{'<<>>', [{alignment, Alignment} | Meta], EArgs}, SA, EA};
     _ ->
-      PairS = {elixir_types_1_20_env:prepare_write(S), S},
+      PairS = {elixir_types_env:prepare_write(S), S},
 
       {EArgs, Alignment, {SA, _}, EA} =
-        expand(Meta, fun elixir_types_1_20_expand:expand_arg/3, Args, [], PairS, E, 0, RequireSize),
+        expand(Meta, fun elixir_types_expand:expand_arg/3, Args, [], PairS, E, 0, RequireSize),
 
-      {{'<<>>', [{alignment, Alignment} | Meta], EArgs}, elixir_types_1_20_env:close_write(SA, S), EA}
+      {{'<<>>', [{alignment, Alignment} | Meta], EArgs}, elixir_types_env:close_write(SA, S), EA}
   end.
 
 expand(_BitstrMeta, _Fun, [], Acc, S, E, Alignment, _RequireSize) ->
@@ -63,7 +63,14 @@ expand(BitstrMeta, Fun, [H | T], Acc, S, E, Alignment, RequireSize) ->
 
   InferredMeta = [{inferred_bitstring_spec, true} | Meta],
   EAcc = concat_or_prepend_bitstring(InferredMeta, ELeft, ERight, Acc, ES, MatchOrRequireSize),
-  expand(BitstrMeta, Fun, T, EAcc, {SS, OriginalS}, ES, Alignment, RequireSize).
+  EAlignment = case ELeft of
+    {'<<>>', PartsMeta, _} ->
+      {alignment, PartsAlignment} = lists:keyfind(alignment, 1, PartsMeta),
+      alignment(Alignment, PartsAlignment);
+    _ ->
+      Alignment
+  end,
+  expand(BitstrMeta, Fun, T, EAcc, {SS, OriginalS}, ES, EAlignment, RequireSize).
 
 extract_meta({_, Meta, _}, _) -> Meta;
 extract_meta(_, Meta) -> Meta.
@@ -134,7 +141,15 @@ compute_alignment(default, Size, Unit) -> compute_alignment(integer, Size, Unit)
 compute_alignment(integer, default, Unit) -> compute_alignment(integer, 8, Unit);
 compute_alignment(integer, Size, default) -> compute_alignment(integer, Size, 1);
 compute_alignment(bitstring, Size, default) -> compute_alignment(bitstring, Size, 1);
-compute_alignment(binary, _, _) -> 0;
+compute_alignment(binary, default, default) -> 0;
+compute_alignment(binary, default, Unit) when is_integer(Unit) ->
+  case Unit rem 8 of
+    0 -> 0;
+    _ -> unknown
+  end;
+compute_alignment(binary, Size, default) -> compute_alignment(binary, Size, 8);
+compute_alignment(binary, _Size, Unit) when is_integer(Unit), Unit rem 8 == 0 -> 0;
+compute_alignment(binary, _, _) -> unknown;
 compute_alignment(float, _, _) -> 0;
 compute_alignment(utf32, _, _) -> 0;
 compute_alignment(utf16, _, _) -> 0;
@@ -144,7 +159,7 @@ compute_alignment(_, _, _) -> unknown.
 %% Expands the expression of a bitstring, that is, the LHS of :: or
 %% an argument of the bitstring (such as "foo" in "<<foo>>").
 %% If we are inside a match/guard, we inline interpolations explicitly,
-%% otherwise they are inlined by elixir_rewrite.erl.
+%% otherwise they are inlined by elixir_types_rewrite.erl.
 
 expand_expr({{'.', _, [Mod, to_string]}, _, [Arg]} = AST, Fun, S, #{context := Context} = E)
     when Context /= nil, (Mod == 'Elixir.Kernel') orelse (Mod == 'Elixir.String.Chars') ->
@@ -182,6 +197,7 @@ expand_specs(ExprType, Meta, Info, S, OriginalS, E, ExpectSize) ->
   validate_size_required(Meta, ExpectSize, ExprType, MergedType, Size, ES),
   SizeAndUnit = size_and_unit(Meta, ExprType, Size, Unit, ES),
   Alignment = compute_alignment(MergedType, Size, Unit),
+  maybe_warn_binary_alignment(Meta, MergedType, Alignment, ES),
 
   MaybeInferredSize = case {ExpectSize, MergedType, SizeAndUnit} of
     {{infer, PinnedVar}, binary, []} -> [{size, Meta, [{{'.', Meta, [erlang, byte_size]}, Meta, [PinnedVar]}]}];
@@ -215,7 +231,7 @@ expand_each_spec(Meta, [{Expr, MetaE, Args} = H | T], Map, S, OriginalS, E) when
     {Key, Arg} ->
       case Args of
         [] ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {parens_bittype, Expr});
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {parens_bittype, Expr});
         _ -> ok
       end,
       {Value, SE, EE} = expand_spec_arg(Arg, S, OriginalS, E),
@@ -232,7 +248,7 @@ expand_each_spec(Meta, [{Expr, MetaE, Args} = H | T], Map, S, OriginalS, E) when
     none ->
       HA = case Args of
         nil ->
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, {unknown_bittype, Expr}),
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {unknown_bittype, Expr}),
           {Expr, MetaE, []};
         _ -> H
       end,
@@ -292,10 +308,10 @@ expand_spec_arg(Expr, S, OriginalS, #{context := match} = E) ->
   #elixir_ex{prematch={PreRead, PreCycle, _} = OldPre} = S,
   #elixir_ex{vars={OriginalRead, _}} = OriginalS,
   NewPre = {PreRead, PreCycle, {bitsize, OriginalRead}},
-  {EExpr, SE, EE} = elixir_types_1_20_expand:expand(Expr, S#elixir_ex{prematch=NewPre}, E#{context := guard}),
+  {EExpr, SE, EE} = elixir_types_expand:expand(Expr, S#elixir_ex{prematch=NewPre}, E#{context := guard}),
   {EExpr, SE#elixir_ex{prematch=OldPre}, EE#{context := match}};
 expand_spec_arg(Expr, S, OriginalS, E) ->
-  elixir_types_1_20_expand:expand(Expr, elixir_types_1_20_env:reset_read(S, OriginalS), E).
+  elixir_types_expand:expand(Expr, elixir_types_env:reset_read(S, OriginalS), E).
 
 validate_spec_arg(Meta, unit, Value, _S, _OriginalS, E) when not is_integer(Value) ->
   function_error(Meta, E, ?MODULE, {bad_unit_argument, Value}),
@@ -307,6 +323,15 @@ validate_size_required(Meta, required, default, Type, default, E) when Type == b
   function_error(Meta, E, ?MODULE, unsized_binary),
   ok;
 validate_size_required(_, _, _, _, _, _) ->
+  ok.
+
+maybe_warn_binary_alignment(_Meta, binary, Alignment, _E)
+    when is_integer(Alignment), Alignment rem 8 == 0 ->
+  ok;
+maybe_warn_binary_alignment(Meta, binary, Alignment, E) ->
+  %% TODO: Raise on Elixir v1.25
+  'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, {unaligned_binary_segment, Alignment});
+maybe_warn_binary_alignment(_Meta, _Type, _Alignment, _E) ->
   ok.
 
 size_and_unit(Meta, bitstring, Size, Unit, E) when Size /= default; Unit /= default ->
@@ -349,18 +374,15 @@ build_spec(Meta, Size, Unit, Type, Endianness, Sign, Spec, E) when Type == integ
   if
     Type == float, is_integer(NumberSize) ->
       case valid_float_size(NumberSize) of
-        true ->
-          add_spec(Type, add_spec(Endianness, add_spec(Sign, Spec)));
-        false ->
-          function_error(Meta, E, ?MODULE, {bittype_float_size, NumberSize}),
-          []
+        true -> ok;
+        false -> function_error(Meta, E, ?MODULE, {bittype_float_size, NumberSize})
       end;
     Size == default, Unit /= default ->
-      function_error(Meta, E, ?MODULE, bittype_unit),
-      [];
+      function_error(Meta, E, ?MODULE, bittype_unit);
     true ->
-      add_spec(Type, add_spec(Endianness, add_spec(Sign, Spec)))
-  end.
+      ok
+  end,
+  add_spec(Type, add_spec(Endianness, add_spec(Sign, Spec))).
 
 number_size(Size, default) when is_integer(Size) -> Size;
 number_size(Size, Unit) when is_integer(Size) -> Size * Unit;
@@ -377,6 +399,14 @@ add_spec(Key, Spec) -> [{Key, [], nil} | Spec].
 format_error({unaligned_binary, Expr}) ->
   Message = "expected ~ts to be a binary but its number of bits is not divisible by 8",
   io_lib:format(Message, ['Elixir.Macro':to_string(Expr)]);
+format_error({unaligned_binary_segment, unknown}) ->
+  "a binary segment must have a size-unit pair that is always divisible by 8. "
+  "Use bitstring instead";
+format_error({unaligned_binary_segment, Alignment}) ->
+  Message =
+    "a binary segment must have a size-unit pair divisible by 8, got a segment size of ~B bits. "
+    "Use bitstring instead",
+  io_lib:format(Message, [Alignment]);
 format_error(unsized_binary) ->
   "a binary field without size is only allowed at the end of a binary pattern, "
   "at the right side of binary concatenation and never allowed in binary generators. "

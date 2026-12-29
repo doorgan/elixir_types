@@ -6,9 +6,14 @@ defmodule ElixirTypes.SourceTest do
   @file_name "test/support/fixtures.ex"
 
   # Parser options other than columns add metadata the compiler keeps only
-  # in debug info, so the comparison keeps line, column and version.
+  # in debug info, so the comparison keeps line, column and version. It leaves
+  # out the version of a match: a newer compiler numbers the matches of
+  # expressions, and the upgrade of an older clause numbers every match.
   defp normalize({meta, args, guards, body}) when is_list(meta) and is_list(args),
     do: {keep(meta), renumber([normalize(args), normalize(guards), normalize(body)])}
+
+  defp normalize({:=, meta, right}) when is_list(meta),
+    do: {:=, Keyword.take(meta, [:line, :column]), normalize(right)}
 
   defp normalize({left, meta, right}) when is_list(meta),
     do: {normalize(left), keep(meta), normalize(right)}
@@ -74,12 +79,12 @@ defmodule ElixirTypes.SourceTest do
 
     calls =
       for module <- modules,
-          match?("elixir_types_1_20_" <> _, Atom.to_string(module)),
+          match?("elixir_types_" <> _, Atom.to_string(module)),
           {^module, binary, _path} = :code.get_object_code(module),
           {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports]),
           {called, function, arity} <- imports,
           match?("elixir_" <> _, Atom.to_string(called)),
-          not match?("elixir_types_1_20_" <> _, Atom.to_string(called)),
+          not match?("elixir_types_" <> _, Atom.to_string(called)),
           do: {module, called, function, arity}
 
     assert calls == []

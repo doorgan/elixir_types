@@ -2,9 +2,9 @@
 # SPDX-FileCopyrightText: 2021 The Elixir Team
 # SPDX-FileCopyrightText: 2012 Plataformatec
 #
-# Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+# Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
-defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
+defmodule ElixirTypes.Vendored.Module.Types.Helpers do
   # AST and enumeration helpers.
   @moduledoc false
 
@@ -53,13 +53,13 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
   Attaches span information.
   """
   def with_span(meta, name) do
-    :elixir_types_1_20_env.calculate_span(meta, name)
+    :elixir_types_env.calculate_span(meta, name)
   end
 
   ## Warnings
 
   @doc """
-  Converts an itneger into ordinal.
+  Converts an integer into ordinal.
   """
   def integer_to_ordinal(i) do
     case rem(i, 10) do
@@ -111,16 +111,21 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
         the union (which may be none)
         """
 
+      :mixed_arity ->
+        """
+
+        #{hint()} you must select which arity you are applying to by using \
+        `is_function/2` when you have a union of functions
+        """
+
       {:impl, for} ->
         # Get the type without dynamic for better pretty printing
         type =
           for
-          |> ElixirTypes.Vendored.Elixir1_20.Module.Types.Of.impl()
-          |> ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr.dynamic()
+          |> ElixirTypes.Vendored.Module.Types.Of.impl()
+          |> ElixirTypes.Vendored.Module.Types.Descr.dynamic()
           |> Map.fetch!(:dynamic)
-          |> ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr.to_quoted_string(
-            collapse_structs: true
-          )
+          |> ElixirTypes.Vendored.Module.Types.Descr.to_quoted_string(collapse_structs: true)
 
         """
 
@@ -133,11 +138,18 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
         #{hint()} the function has an empty domain and therefore cannot be applied to \
         any argument
         """
+
+      {:dead_code, subject} ->
+        """
+
+        #{hint()} #{subject} is either unreachable or only reachable on code paths \
+        that will fail, so it can likely be removed
+        """
     end)
   end
 
   @doc "The hint prefix"
-  def hint, do: ElixirTypes.Vendored.Elixir1_20.CompilerSupport.prefix(:hint)
+  def hint, do: ElixirTypes.Vendored.CompilerSupport.prefix(:hint)
 
   @doc """
   Collect traces from variables in expression.
@@ -197,7 +209,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
         formatted_expr: expr_to_string(expr),
         formatted_hints: format_hints(expr_hints(expr)),
         formatted_type:
-          ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr.to_quoted_string(type,
+          ElixirTypes.Vendored.Module.Types.Descr.to_quoted_string(type,
             collapse_structs: true
           )
       }
@@ -361,7 +373,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
 
       {:&, amp_meta, [{:/, slash_meta, [{{:., dot_meta, [mod, fun]}, call_meta, []}, arity]}]} ->
         {mod, fun} =
-          case :elixir_types_1_20_rewrite.erl_to_ex(mod, fun, arity) do
+          case :elixir_types_rewrite.erl_to_ex(mod, fun, arity) do
             {mod, fun} -> {mod, fun}
             false -> {mod, fun}
           end
@@ -487,13 +499,13 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
             {:case, meta, [expr, [do: {:..., [], []}]]}
         end
 
-      {:try, meta, [[do: _] ++ _]} ->
+      {:try, meta, [_]} ->
         {:try, meta, [[do: {:..., [], []}]]}
 
       {:cond, meta, [[do: _]]} ->
         {:cond, meta, [[do: {:..., [], []}]]}
 
-      {:receive, meta, [[do: _] ++ _]} ->
+      {:receive, meta, [_]} ->
         {:receive, meta, [[do: {:..., [], []}]]}
 
       {var, meta, context} = expr when is_atom(var) and is_atom(context) ->
@@ -526,7 +538,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
   end
 
   defp erl_to_ex(mod, fun, args, meta) do
-    case :elixir_types_1_20_rewrite.erl_to_ex(mod, fun, args) do
+    case :elixir_types_rewrite.erl_to_ex(mod, fun, args) do
       {Kernel, fun, args, _} -> {fun, meta, args}
       {mod, fun, args, _} -> {{:., [], [mod, fun]}, meta, args}
     end
@@ -578,7 +590,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers do
   @doc """
   The type to return when there is an error.
   """
-  def error_type, do: ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr.dynamic()
+  def error_type, do: ElixirTypes.Vendored.Module.Types.Descr.dynamic()
 
   ## Enum helpers
 

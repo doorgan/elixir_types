@@ -2,11 +2,7 @@ defmodule ElixirTypes.CompilerTypesTest do
   use ExUnit.Case, async: true
 
   alias ElixirTypes.CompilerTypes
-  alias ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr
-
-  test "uses the pinned Elixir compiler snapshot" do
-    assert :elixir_1_20 = CompilerTypes.snapshot()
-  end
+  alias ElixirTypes.Vendored.Module.Types.Descr
 
   test "runs the vendored expression checker" do
     ast = {{:., [], [:erlang, :+]}, [], [1, 2]}

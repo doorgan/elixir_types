@@ -2,7 +2,7 @@ defmodule ElixirTypes.SignatureTest do
   use ExUnit.Case, async: true
 
   alias ElixirTypes.{Signature, Type}
-  alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+  alias ElixirTypes.Vendored.CompilerSupport
 
   defmodule NoExports do
     @behaviour ElixirTypes.Resolver
@@ -22,7 +22,10 @@ defmodule ElixirTypes.SignatureTest do
     assert {:ok, %Signature{source: :chunk, kind: :infer} = signature} =
              ElixirTypes.signature(Enum, :count, 1)
 
-    assert [{["list(term())"], "integer()"}, {["term()"], "dynamic()"}] = clauses(signature)
+    assert [
+             {["list(term())"], "integer()"},
+             {["not empty_list() and not non_empty_list(term(), term())"], "dynamic()"}
+           ] = clauses(signature)
   end
 
   test "reads signatures the type core defines" do

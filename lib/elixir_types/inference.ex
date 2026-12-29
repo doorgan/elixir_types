@@ -6,7 +6,7 @@ defmodule ElixirTypes.Inference do
   # and its warnings were already reported when the module was compiled.
 
   alias ElixirTypes.{Cache, CompilerSnapshot, Resolver}
-  alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+  alias ElixirTypes.Vendored.CompilerSupport
 
   @type error :: :module_not_found | :no_debug_info
 

@@ -2,16 +2,16 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
 %% Handle code related to args, guard and -> matching for case,
 %% fn, receive and friends. try is handled in elixir_try.
--module(elixir_types_1_20_clauses).
+-module(elixir_types_clauses).
 -export([parallel_match/4, match/6, clause/6, def/3, head/4,
          'case'/4, 'receive'/4, 'try'/4, 'cond'/4, with/4,
-         format_error/1]).
--import('Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport', [file_error/4, file_warn/4]).
--include("elixir_types_1_20.hrl").
+         assert_keyword_options/4, format_error/1]).
+-import('Elixir.ElixirTypes.Vendored.CompilerSupport', [file_error/4, file_warn/4]).
+-include("elixir_types.hrl").
 
 %% Deal with parallel matches and loops in variables
 
@@ -22,7 +22,7 @@ parallel_match(Meta, Expr, S, #{context := match} = E) ->
   {[{_, EHead} | ETail], EWrites, SM, EM} =
     lists:foldl(fun({EMeta, Match}, {AccMatches, AccWrites, SI, EI}) ->
       #elixir_ex{vars={Read, _Write}} = SI,
-      {EMatch, SM, EM} = elixir_types_1_20_expand:expand(Match, SI#elixir_ex{vars={Read, #{}}}, EI),
+      {EMatch, SM, EM} = elixir_types_expand:expand(Match, SI#elixir_ex{vars={Read, #{}}}, EI),
       #elixir_ex{vars={_, EWrite}} = SM,
       {[{EMeta, EMatch} | AccMatches], [EWrite | AccWrites], SM, EM}
     end, {[], [], S, E}, Matches),
@@ -34,7 +34,7 @@ parallel_match(Meta, Expr, S, #{context := match} = E) ->
 
   #elixir_ex{vars={VRead, _}, prematch={PRead, Cycles, PInfo}} = SM,
   {PCycles, PWrites} = store_cycles(EWrites, Cycles, #{}),
-  VWrite = (Write /= false) andalso elixir_types_1_20_env:merge_vars(Write, PWrites),
+  VWrite = (Write /= false) andalso elixir_types_env:merge_vars(Write, PWrites),
   {EMatch, SM#elixir_ex{vars={VRead, VWrite}, prematch={PRead, PCycles, PInfo}}, EM}.
 
 unpack_match({'=', Meta, [{_, VarMeta, _} = Node, Node]}, _Meta, Acc, E) ->
@@ -190,12 +190,12 @@ match(Fun, Meta, Expr, AfterS, BeforeS, #{context := nil} = E) ->
   {EExpr, EndS, EndE}.
 
 def({Meta, Args, Guards, Body}, S, E) ->
-  {EArgs, SA, EA} = elixir_types_1_20_expand:expand_args(Args, S#elixir_ex{prematch={#{}, {#{}, []}, 0}}, E#{context := match}),
+  {EArgs, SA, EA} = elixir_types_expand:expand_args(Args, S#elixir_ex{prematch={#{}, {#{}, []}, 0}}, E#{context := match}),
   #elixir_ex{prematch={_, Cycles, _}} = SA,
   validate_cycles(Cycles, Meta, {?key(E, function), Args}, E),
-  {EGuards, SG, EG} = guard(Guards, SA#elixir_ex{prematch=none}, EA#{context := guard}),
-  {EBody, SB, EB} = elixir_types_1_20_expand:expand(Body, SG, EG#{context := nil}),
-  elixir_types_1_20_env:check_unused_vars(SB, EB),
+  {EGuards, SG, EG} = guards(Guards, SA#elixir_ex{prematch=head_guard}, EA#{context := guard}),
+  {EBody, SB, EB} = elixir_types_expand:expand(Body, SG#elixir_ex{prematch=none}, EG#{context := nil}),
+  elixir_types_env:check_unused_vars(SB, EB),
   {Meta, EArgs, EGuards, EBody}.
 
 clause(_Meta, _Kind, Fun, {'->', Meta, [Left, Right]}, S, E) ->
@@ -203,28 +203,38 @@ clause(_Meta, _Kind, Fun, {'->', Meta, [Left, Right]}, S, E) ->
     true -> Fun(Meta, Left, S, E);
     false -> Fun(Left, S, E)
   end,
-  {ERight, SR, ER} = elixir_types_1_20_expand:expand(Right, SL, EL),
+  {ERight, SR, ER} = elixir_types_expand:expand(Right, SL, EL),
   {{'->', Meta, [ELeft, ERight]}, SR, ER};
 clause(Meta, Kind, _Fun, _, _, E) ->
   file_error(Meta, E, ?MODULE, {bad_or_missing_clauses, Kind}).
 
 head(Meta, [{'when', WhenMeta, [_ | _] = All}], S, E) ->
-  {Args, Guard} = elixir_types_1_20_utils:split_last(All),
+  {Args, Guard} = elixir_types_utils:split_last(All),
   guarded_head(Meta, WhenMeta, Args, Guard, S, E);
 head(Meta, Args, S, E) ->
-  match(fun elixir_types_1_20_expand:expand_args/3, Meta, Args, S, S, E).
+  match(fun elixir_types_expand:expand_args/3, Meta, Args, S, S, E).
 
 guarded_head(Meta, WhenMeta, Args, Guard, S, E) ->
-  {EArgs, SA, EA} = match(fun elixir_types_1_20_expand:expand_args/3, Meta, Args, S, S, E),
+  {EArgs, SA, EA} = match(fun elixir_types_expand:expand_args/3, Meta, Args, S, S, E),
   {EGuard, SG, EG} = guard(Guard, SA, EA#{context := guard}),
   {[{'when', WhenMeta, EArgs ++ [EGuard]}], SG, EG#{context := nil}}.
+
+guards([Guard | Guards], S, E) ->
+  {EGuard, SG, EG} = guard_expr(Guard, S, E),
+  {EGuards, SE, EE} = guards(Guards, SG, EG),
+  {[EGuard | EGuards], SE, EE};
+guards([], S, E) ->
+  {[], S, E}.
 
 guard({'when', Meta, [Left, Right]}, S, E) ->
   {ELeft, SL, EL}  = guard(Left, S, E),
   {ERight, SR, ER} = guard(Right, SL, EL),
   {{'when', Meta, [ELeft, ERight]}, SR, ER};
 guard(Guard, S, E) ->
-  {EGuard, SG, EG} = elixir_types_1_20_expand:expand(Guard, S, E),
+  guard_expr(Guard, S, E).
+
+guard_expr(Guard, S, E) ->
+  {EGuard, SG, EG} = elixir_types_expand:expand(Guard, S, E),
   warn_zero_length_guard(EGuard, EG),
   {EGuard, SG, EG}.
 
@@ -245,10 +255,9 @@ warn_zero_length_guard(_, _) ->
 %% Case
 
 'case'(Meta, [], _S, E) ->
-  file_error(Meta, E, elixir_expand, {missing_option, 'case', [do]});
-'case'(Meta, Opts, _S, E) when not is_list(Opts) ->
-  file_error(Meta, E, elixir_expand, {invalid_args, 'case'});
+  file_error(Meta, E, elixir_types_expand, {missing_option, 'case', [do]});
 'case'(Meta, Opts, S, E) ->
+  assert_keyword_options(Opts, Meta, 'case', E),
   ok = assert_at_most_once('do', Opts, 0, fun(Key) ->
     file_error(Meta, E, ?MODULE, {duplicated_clauses, 'case', Key})
   end),
@@ -264,10 +273,9 @@ expand_case(Meta, {Key, _}, _S, E) ->
 %% Cond
 
 'cond'(Meta, [], _S, E) ->
-  file_error(Meta, E, elixir_expand, {missing_option, 'cond', [do]});
-'cond'(Meta, Opts, _S, E) when not is_list(Opts) ->
-  file_error(Meta, E, elixir_expand, {invalid_args, 'cond'});
+  file_error(Meta, E, elixir_types_expand, {missing_option, 'cond', [do]});
 'cond'(Meta, Opts, S, E) ->
+  assert_keyword_options(Opts, Meta, 'cond', E),
   ok = assert_at_most_once('do', Opts, 0, fun(Key) ->
     file_error(Meta, E, ?MODULE, {duplicated_clauses, 'cond', Key})
   end),
@@ -275,7 +283,7 @@ expand_case(Meta, {Key, _}, _S, E) ->
   {Cond, SA, E}.
 
 expand_cond(Meta, {'do', _} = Do, S, E) ->
-  Fun = expand_one(Meta, 'cond', 'do', fun elixir_types_1_20_expand:expand_args/3),
+  Fun = expand_one(Meta, 'cond', 'do', fun elixir_types_expand:expand_args/3),
   expand_clauses(Meta, 'cond', Fun, Do, S, E);
 expand_cond(Meta, {Key, _}, _S, E) ->
   file_error(Meta, E, ?MODULE, {unexpected_option, 'cond', Key}).
@@ -283,10 +291,9 @@ expand_cond(Meta, {Key, _}, _S, E) ->
 %% Receive
 
 'receive'(Meta, [], _S, E) ->
-  file_error(Meta, E, elixir_expand, {missing_option, 'receive', [do, 'after']});
-'receive'(Meta, Opts, _S, E) when not is_list(Opts) ->
-  file_error(Meta, E, elixir_expand, {invalid_args, 'receive'});
+  file_error(Meta, E, elixir_types_expand, {missing_option, 'receive', [do, 'after']});
 'receive'(Meta, Opts, S, E) ->
+  assert_keyword_options(Opts, Meta, 'receive', E),
   RaiseError = fun(Key) ->
     file_error(Meta, E, ?MODULE, {duplicated_clauses, 'receive', Key})
   end,
@@ -301,7 +308,7 @@ expand_receive(Meta, {'do', _} = Do, S, E) ->
   Fun = expand_head('receive', 'do'),
   expand_clauses(Meta, 'receive', Fun, Do, S, E);
 expand_receive(Meta, {'after', [_]} = After, S, E) ->
-  Fun = expand_one(Meta, 'receive', 'after', fun elixir_types_1_20_expand:expand_args/3),
+  Fun = expand_one(Meta, 'receive', 'after', fun elixir_types_expand:expand_args/3),
   expand_clauses(Meta, 'receive', Fun, After, S, E);
 expand_receive(Meta, {'after', _}, _S, E) ->
   file_error(Meta, E, ?MODULE, multiple_after_clauses_in_receive);
@@ -311,15 +318,16 @@ expand_receive(Meta, {Key, _}, _S, E) ->
 %% With
 
 with(Meta, Args, S, E) ->
-  {Exprs, Opts0} = elixir_types_1_20_utils:split_opts(Args),
-  S0 = elixir_types_1_20_env:reset_unused_vars(S),
+  {Exprs, Opts0} = elixir_types_utils:split_opts(Args),
+  assert_keyword_options(Opts0, Meta, with, E),
+  S0 = elixir_types_env:reset_unused_vars(S),
   {EExprs, {S1, E1, HasMatch}} = lists:mapfoldl(fun expand_with/2, {S0, E, false}, Exprs),
   {EDo, Opts1, S2} = expand_with_do(Meta, Opts0, S, S1, E1),
   {EOpts, Opts2, S3} = expand_with_else(Meta, Opts1, S2, E, HasMatch),
 
   case Opts2 of
     [{Key, _} | _] ->
-      file_error(Meta, E, elixir_clauses, {unexpected_option, with, Key});
+      file_error(Meta, E, elixir_types_clauses, {unexpected_option, with, Key});
     [] ->
       ok
   end,
@@ -329,8 +337,8 @@ with(Meta, Args, S, E) ->
    S3#elixir_ex{version=Counter+1}, E}.
 
 expand_with({'<-', Meta, [Left, Right]}, {S, E, HasMatch}) ->
-  {ERight, SR, ER} = elixir_types_1_20_expand:expand(Right, S, E),
-  SM = elixir_types_1_20_env:reset_read(SR, S),
+  {ERight, SR, ER} = elixir_types_expand:expand(Right, S, E),
+  SM = elixir_types_env:reset_read(SR, S),
   {[ELeft], SL, EL} = head(Meta, [Left], SM, ER),
   NewHasMatch =
     case ELeft of
@@ -339,16 +347,16 @@ expand_with({'<-', Meta, [Left, Right]}, {S, E, HasMatch}) ->
     end,
   {{'<-', Meta, [ELeft, ERight]}, {SL, EL, NewHasMatch}};
 expand_with(Expr, {S, E, HasMatch}) ->
-  {EExpr, SE, EE} = elixir_types_1_20_expand:expand(Expr, S, E),
+  {EExpr, SE, EE} = elixir_types_expand:expand(Expr, S, E),
   {EExpr, {SE, EE, HasMatch}}.
 
 expand_with_do(Meta, Opts, S, Acc, E) ->
   case lists:keytake(do, 1, Opts) of
     {value, {do, Expr}, RestOpts} ->
-      {EExpr, SAcc, EAcc} = elixir_types_1_20_expand:expand(Expr, Acc, E),
-      {EExpr, RestOpts, elixir_types_1_20_env:merge_and_check_unused_vars(SAcc, S, EAcc)};
+      {EExpr, SAcc, EAcc} = elixir_types_expand:expand(Expr, Acc, E),
+      {EExpr, RestOpts, elixir_types_env:merge_and_check_unused_vars(SAcc, S, EAcc)};
     false ->
-      file_error(Meta, E, elixir_expand, {missing_option, 'with', [do]})
+      file_error(Meta, E, elixir_types_expand, {missing_option, 'with', [do]})
   end.
 
 expand_with_else(Meta, Opts, S, E, HasMatch) ->
@@ -367,13 +375,14 @@ expand_with_else(Meta, Opts, S, E, HasMatch) ->
 
 %% Try
 
-'try'(Meta, [], _S, E) ->
-  file_error(Meta, E, elixir_expand, {missing_option, 'try', [do]});
 'try'(Meta, [{do, _}], _S, E) ->
-  file_error(Meta, E, elixir_expand, {missing_option, 'try', ['catch', 'rescue', 'after']});
-'try'(Meta, Opts, _S, E) when not is_list(Opts) ->
-  file_error(Meta, E, elixir_expand, {invalid_args, 'try'});
+  file_error(Meta, E, elixir_types_expand, {missing_option, 'try', ['catch', 'rescue', 'after']});
 'try'(Meta, Opts, S, E) ->
+  assert_keyword_options(Opts, Meta, 'try', E),
+  case lists:keymember(do, 1, Opts) of
+    true -> ok;
+    false -> file_error(Meta, E, elixir_types_expand, {missing_option, 'try', [do]})
+  end,
   % TODO: Make this an error on v2.0
   case Opts of
     [{do, _}, {'else', _}] ->
@@ -394,11 +403,11 @@ expand_with_else(Meta, Opts, S, E, HasMatch) ->
   {Try, SA, E}.
 
 expand_try(_Meta, {'do', Expr}, S, E) ->
-  {EExpr, SE, EE} = elixir_types_1_20_expand:expand(Expr, elixir_types_1_20_env:reset_unused_vars(S), E),
-  {{'do', EExpr}, elixir_types_1_20_env:merge_and_check_unused_vars(SE, S, EE)};
+  {EExpr, SE, EE} = elixir_types_expand:expand(Expr, elixir_types_env:reset_unused_vars(S), E),
+  {{'do', EExpr}, elixir_types_env:merge_and_check_unused_vars(SE, S, EE)};
 expand_try(_Meta, {'after', Expr}, S, E) ->
-  {EExpr, SE, EE} = elixir_types_1_20_expand:expand(Expr, elixir_types_1_20_env:reset_unused_vars(S), E),
-  {{'after', EExpr}, elixir_types_1_20_env:merge_and_check_unused_vars(SE, S, EE)};
+  {EExpr, SE, EE} = elixir_types_expand:expand(Expr, elixir_types_env:reset_unused_vars(S), E),
+  {{'after', EExpr}, elixir_types_env:merge_and_check_unused_vars(SE, S, EE)};
 expand_try(Meta, {'else', _} = Else, S, E) ->
   Fun = expand_head('try', 'else'),
   expand_clauses(Meta, 'try', Fun, Else, S, E);
@@ -410,10 +419,12 @@ expand_try(Meta, {Key, _}, _S, E) ->
   file_error(Meta, E, ?MODULE, {unexpected_option, 'try', Key}).
 
 expand_clauses_with_stacktrace(Meta, Fun, Clauses, S, E) ->
-  OldStacktrace = S#elixir_ex.stacktrace,
-  SS = S#elixir_ex{stacktrace=true},
-  {Ret, SE} = expand_clauses(Meta, 'try', Fun, Clauses, SS, E),
-  {Ret, SE#elixir_ex{stacktrace=OldStacktrace}}.
+  Head = fun(HeadMeta, Args, SA, EA) ->
+    {EArgs, SB, EB} = Fun(HeadMeta, Args, SA#elixir_ex{stacktrace=false}, EA),
+    {EArgs, SB#elixir_ex{stacktrace=true}, EB}
+  end,
+  {Ret, SE} = expand_clauses(Meta, 'try', Head, Clauses, S, E),
+  {Ret, SE#elixir_ex{stacktrace=S#elixir_ex.stacktrace}}.
 
 expand_catch(Meta, [{'when', _, [_, _, _, _ | _]}], _, E) ->
   Error = {wrong_number_of_args_for_clause, "one or two args", origin(Meta, 'try'), 'catch'},
@@ -441,9 +452,23 @@ expand_rescue(Meta, _, _, E) ->
   Error = {wrong_number_of_args_for_clause, "one argument", origin(Meta, 'try'), 'rescue'},
   file_error(Meta, E, ?MODULE, Error).
 
+%% rescue __MODULE__ => _ in [__MODULE__]
+expand_rescue({'__MODULE__', _, Context}, S, E) when is_atom(Context) ->
+  expand_rescue(?key(E, module), S, E);
+
+%% Reject compilation environment macros as bindings and allow only __MODULE__ as a filter.
+expand_rescue({Name, _, Context}, _S, _E) when is_atom(Context), ?is_env_macro(Name) ->
+  false;
+expand_rescue({in, _, [{Name, _, Context}, _]}, _S, _E)
+    when is_atom(Context), ?is_env_macro(Name) ->
+  false;
+expand_rescue({in, _, [_, {Name, _, Context}]}, _S, _E)
+    when is_atom(Context), Name =/= '__MODULE__', ?is_env_macro(Name) ->
+  false;
+
 %% rescue var
 expand_rescue({Name, Meta, Atom} = Var, S, E) when is_atom(Name), is_atom(Atom) ->
-  match(fun elixir_types_1_20_expand:expand/3, Meta, Var, S, S, E);
+  match(fun elixir_types_expand:expand/3, Meta, Var, S, S, E);
 
 %% rescue Alias => _ in [Alias]
 expand_rescue({'__aliases__', _, [_ | _]} = Alias, S, E) ->
@@ -452,12 +477,12 @@ expand_rescue({'__aliases__', _, [_ | _]} = Alias, S, E) ->
 %% rescue var in _
 expand_rescue({in, _, [{Name, Meta, VarContext} = Var, {'_', _, UnderscoreContext}]}, S, E)
     when is_atom(Name), is_atom(VarContext), is_atom(UnderscoreContext) ->
-  match(fun elixir_types_1_20_expand:expand/3, Meta, Var, S, S, E);
+  match(fun elixir_types_expand:expand/3, Meta, Var, S, S, E);
 
 %% rescue var in (list() or atom())
 expand_rescue({in, Meta, [Left, Right]}, S, E) ->
-  {ELeft, SL, EL}  = match(fun elixir_types_1_20_expand:expand/3, Meta, Left, S, S, E),
-  {ERight, SR, ER} = elixir_types_1_20_expand:expand(Right, SL, EL),
+  {ELeft, SL, EL}  = match(fun elixir_types_expand:expand/3, Meta, Left, S, S, E),
+  {ERight, SR, ER} = elixir_types_expand:expand(Right, SL, EL),
 
   case ELeft of
     {Name, _, Atom} when is_atom(Name), is_atom(Atom) ->
@@ -482,6 +507,8 @@ expand_rescue(Arg, S, E) ->
 
 normalize_rescue(Atom) when is_atom(Atom) ->
   [Atom];
+normalize_rescue([]) ->
+  false;
 normalize_rescue(Other) ->
   is_list(Other) andalso lists:all(fun is_atom/1, Other) andalso Other.
 
@@ -515,14 +542,20 @@ expand_clauses(Meta, Kind, Fun, Clauses, S, E) ->
 expand_clauses_origin(Meta, Kind, Fun, {Key, [_ | _] = Clauses}, S, E) ->
   Transformer = fun(Clause, SA) ->
     {EClause, SAcc, EAcc} =
-      clause(Meta, {Kind, Key}, Fun, Clause, elixir_types_1_20_env:reset_unused_vars(SA), E),
+      clause(Meta, {Kind, Key}, Fun, Clause, elixir_types_env:reset_unused_vars(SA), E),
 
-    {EClause, elixir_types_1_20_env:merge_and_check_unused_vars(SAcc, SA, EAcc)}
+    {EClause, elixir_types_env:merge_and_check_unused_vars(SAcc, SA, EAcc)}
   end,
   {Values, SE} = lists:mapfoldl(Transformer, S, Clauses),
   {{Key, Values}, SE};
 expand_clauses_origin(Meta, Kind, _Fun, {Key, _}, _, E) ->
   file_error(Meta, E, ?MODULE, {bad_or_missing_clauses, {Kind, Key}}).
+
+assert_keyword_options(Opts, Meta, Kind, E) ->
+  case elixir_types_utils:is_keyword(Opts) of
+    true -> ok;
+    false -> file_error(Meta, E, ?MODULE, {options_are_not_keyword, Kind})
+  end.
 
 assert_at_most_once(_Kind, [], _Count, _Fun) -> ok;
 assert_at_most_once(Kind, [{Kind, _} | _], 1, ErrorFun) ->
@@ -547,6 +580,9 @@ origin(Meta, Default) ->
     false -> Default
   end.
 
+format_error({options_are_not_keyword, Kind}) ->
+  io_lib:format("invalid options for ~ts, expected a keyword list", [Kind]);
+
 format_error({duplicate_match, Expr}) ->
   String = 'Elixir.Macro':to_string(Expr),
   io_lib:format(
@@ -562,18 +598,18 @@ format_error({recursive, Vars, TypeExpr}) ->
     end,
 
   Message =
-    case lists:map(fun({Name, Context}) -> elixir_types_1_20_utils:var_info(Name, Context) end, lists:sort(Vars)) of
+    case lists:map(fun({Name, Context}) -> elixir_types_utils:var_info(Name, Context) end, lists:sort(Vars)) of
       [Var] ->
-        io_lib:format("the variable ~ts is defined in function of itself", [Var]);
+        io_lib:format("the variable ~ts depends on itself through the pattern", [Var]);
       [Var1, Var2] ->
-        io_lib:format("the variable ~ts is defined recursively in function of ~ts", [Var1, Var2]);
+        io_lib:format("the variable ~ts depends on ~ts through the pattern", [Var1, Var2]);
       [Head | Tail] ->
         List = lists:foldl(fun(X, Acc) -> [Acc, $,, $\s, X] end, Head, Tail),
         io_lib:format("the following variables form a cycle: ~ts", [List])
     end,
 
   io_lib:format(
-    "recursive variable definition in patterns:~n~n~ts~n~n~ts",
+    "cyclic variable definition in patterns:~n~n~ts~n~n~ts",
     [Code, Message]
   );
 

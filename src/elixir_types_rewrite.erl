@@ -2,13 +2,13 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_rewrite).
+-module(elixir_types_rewrite).
 -compile({inline, [inner_inline/4, inner_rewrite/5]}).
 -compile(nowarn_shadow_vars).
 -export([erl_to_ex/3, inline/3, rewrite/5, match/6, guard/6, format_error/1]).
--include("elixir_types_1_20.hrl").
+-include("elixir_types.hrl").
 
 %% Convenience variables
 
@@ -149,7 +149,10 @@ inline(Mod, Fun, Arity) -> inner_inline(ex_to_erl, Mod, Fun, Arity).
 ?inline(?kernel, trunc, 1, erlang, trunc);
 ?inline(?kernel, tuple_size, 1, erlang, tuple_size);
 
-?inline(?list, to_atom, 1, erlang, list_to_atom);
+% we just want ex_to_erl, not erl_to_ex
+inner_inline(ex_to_erl, ?list, to_atom, 1) -> {erlang, list_to_atom};
+
+?inline(?list, to_unsafe_atom, 1, erlang, list_to_atom);
 ?inline(?list, to_existing_atom, 1, erlang, list_to_existing_atom);
 ?inline(?list, to_float, 1, erlang, list_to_float);
 ?inline(?list, to_integer, 1, erlang, list_to_integer);
@@ -188,7 +191,7 @@ inline(Mod, Fun, Arity) -> inner_inline(ex_to_erl, Mod, Fun, Arity).
 ?inline(?process, cancel_timer, 2, erlang, cancel_timer);
 ?inline(?process, demonitor, 1, erlang, demonitor);
 ?inline(?process, demonitor, 2, erlang, demonitor);
-?inline(?process, exit, 2, erlang, exit);
+?inline(?process, exit, 2, erlang, exit_signal);
 ?inline(?process, flag, 2, erlang, process_flag);
 ?inline(?process, flag, 3, erlang, process_flag);
 ?inline(?process, get, 0, erlang, get);
@@ -207,8 +210,11 @@ inline(Mod, Fun, Arity) -> inner_inline(ex_to_erl, Mod, Fun, Arity).
 ?inline(?process, unlink, 1, erlang, unlink);
 ?inline(?process, unregister, 1, erlang, unregister);
 
+% we just want ex_to_erl, not erl_to_ex
+inner_inline(ex_to_erl, ?string, to_atom, 1) -> {erlang, binary_to_atom};
+
 ?inline(?string, duplicate, 2, binary, copy);
-?inline(?string, to_atom, 1, erlang, binary_to_atom);
+?inline(?string, to_unsafe_atom, 1, erlang, binary_to_atom);
 ?inline(?string, to_existing_atom, 1, erlang, binary_to_existing_atom);
 ?inline(?string, to_float, 1, erlang, binary_to_float);
 ?inline(?string, to_integer, 1, erlang, binary_to_integer);
@@ -240,7 +246,7 @@ inner_inline(_, _, _, _) -> false.
 %%
 %% Rewrite rules are more complex than regular inlining code
 %% as they may change the number of arguments. However, they
-%% cannot change tha argument order, as that can change the
+%% cannot change the argument order, as that can change the
 %% code semantics.
 rewrite(?string_chars, DotMeta, to_string, Meta, [Arg]) ->
   case is_always_string(Arg) of
@@ -321,17 +327,19 @@ guard(Receiver, DotMeta, Right, Meta, Args, S) ->
     {erlang, RRight, RArgs} ->
       case allowed_guard(RRight, length(RArgs)) of
         true -> {ok, {{'.', DotMeta, [erlang, RRight]}, Meta, RArgs}};
-        false -> {error, {invalid_guard, Receiver, Right, length(Args), elixir_types_1_20_utils:guard_info(S)}}
+        false -> {error, {invalid_guard, Receiver, Right, length(Args), elixir_types_utils:guard_info(S)}}
       end;
-    _ -> {error, {invalid_guard, Receiver, Right, length(Args), elixir_types_1_20_utils:guard_info(S)}}
+    _ -> {error, {invalid_guard, Receiver, Right, length(Args), elixir_types_utils:guard_info(S)}}
   end.
 
 %% erlang:is_record/2-3 are compiler guards in Erlang which we
 %% need to explicitly forbid as they are allowed in erl_internal.
 allowed_guard(is_record, 2) -> false;
 allowed_guard(is_record, 3) -> false;
+allowed_guard('orelse', 2) -> true;
+allowed_guard('andalso', 2) -> true;
 allowed_guard(Right, Arity) ->
-  erl_internal:guard_bif(Right, Arity) orelse elixir_types_1_20_utils:guard_op(Right, Arity).
+  erl_internal:guard_bif(Right, Arity) orelse elixir_types_utils:guard_op(Right, Arity).
 
 format_error({invalid_guard, Receiver, Right, Arity, Context}) ->
   io_lib:format(cannot_invoke_or_maybe_require(Receiver, Right, Arity) ++ " ~ts.~ts/~B inside a ~ts",

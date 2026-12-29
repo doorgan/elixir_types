@@ -16,7 +16,7 @@ defmodule ElixirTypes.TypeAt do
   """
 
   alias ElixirTypes.{Inference, Source, Type}
-  alias ElixirTypes.Vendored.Elixir1_20.Module.Types.{Descr, Expr}
+  alias ElixirTypes.Vendored.Module.Types.{Descr, Expr}
 
   @enforce_keys [:kind, :name, :line, :column, :type, :source]
   defstruct @enforce_keys

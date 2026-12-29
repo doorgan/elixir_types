@@ -10,7 +10,7 @@ defmodule ElixirTypes.Source do
   # `__MODULE__` and attribute reads are replaced with their values first.
 
   alias ElixirTypes.Cache
-  alias ElixirTypes.Vendored.Elixir1_20.CompilerSupport
+  alias ElixirTypes.Vendored.CompilerSupport
 
   @definitions [:def, :defp, :defmacro, :defmacrop]
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: 2021 The Elixir Team
 #
-# Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+# Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
-defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
+defmodule ElixirTypes.Vendored.Module.Types.Traverse do
   @moduledoc false
 
   # Traverses expressions to find local calls when inference is disabled.
@@ -29,8 +29,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
   # <<...>>
   def of_expr({:<<>>, _meta, args}, stack, context) do
     Enum.reduce(args, context, fn
-      {:"::", _meta, [left, _right]}, context ->
-        of_expr(left, stack, context)
+      {:"::", _meta, [left, right]}, context ->
+        context = of_expr(left, stack, context)
+        of_specifier(right, stack, context)
 
       expr, context ->
         of_expr(expr, stack, context)
@@ -59,10 +60,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
     Enum.reduce(exprs, context, &of_expr(&1, stack, &2))
   end
 
-  # left = right, left <- right
-  def of_expr({op, _meta, [left, right]}, stack, context) when op in [:=, :<-] do
-    context = of_pattern(left, stack, context)
-    of_expr(right, stack, context)
+  # left = right
+  def of_expr({:=, _meta, [left, right]}, stack, context) do
+    of_match(left, right, stack, context)
   end
 
   # Blocks
@@ -116,7 +116,16 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
 
   # for, with
   def of_expr({op, _meta, [_ | _] = args}, stack, context) when op in [:for, :with] do
-    Enum.reduce(args, context, &of_expr(&1, stack, &2))
+    Enum.reduce(args, context, fn
+      {:<-, _, [left, right]}, context ->
+        of_match(left, right, stack, context)
+
+      {:<<>>, _, [{:<-, _, [left, right]}]}, context when op == :for ->
+        of_match(left, right, stack, context)
+
+      expr, context ->
+        of_expr(expr, stack, context)
+    end)
   end
 
   # fun.(args)
@@ -164,6 +173,19 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
     context
   end
 
+  defp of_match(left, right, stack, context) do
+    context = of_pattern(left, stack, context)
+    of_expr(right, stack, context)
+  end
+
+  defp of_specifier({:-, _, [left, right]}, stack, context) do
+    context = of_specifier(left, stack, context)
+    of_specifier(right, stack, context)
+  end
+
+  defp of_specifier({:size, _, [arg]}, stack, context), do: of_expr(arg, stack, context)
+  defp of_specifier(_specifier, _stack, context), do: context
+
   defp of_pattern({:%, meta, [module, {:%{}, _, pairs}]}, stack, context) when is_atom(module) do
     context = of_pattern(pairs, stack, context)
     of_struct(module, pairs, :expr, meta, stack, context)
@@ -189,7 +211,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
 
   defp of_struct(module, pairs, kind, meta, stack, context) do
     {info, context} =
-      ElixirTypes.Vendored.Elixir1_20.Module.Types.Of.struct_info(
+      ElixirTypes.Vendored.Module.Types.Of.struct_info(
         module,
         kind,
         meta,
@@ -202,7 +224,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Traverse do
         if Enum.any?(info, &(&1.field == key)) do
           context
         else
-          ElixirTypes.Vendored.Elixir1_20.Module.Types.Of.unknown_struct_field(
+          ElixirTypes.Vendored.Module.Types.Of.unknown_struct_field(
             module,
             key,
             kind,

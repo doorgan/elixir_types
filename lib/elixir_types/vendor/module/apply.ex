@@ -2,14 +2,14 @@
 # SPDX-FileCopyrightText: 2021 The Elixir Team
 # SPDX-FileCopyrightText: 2012 Plataformatec
 #
-# Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+# Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
-defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
+defmodule ElixirTypes.Vendored.Module.Types.Apply do
   # Typing functionality shared between Expr and Pattern.
-  # Generic AST and Enum helpers go to ElixirTypes.Vendored.Elixir1_20.Module.Types.Helpers.
+  # Generic AST and Enum helpers go to ElixirTypes.Vendored.Module.Types.Helpers.
   @moduledoc false
 
-  import ElixirTypes.Vendored.Elixir1_20.Module.Types.{Helpers, Descr}
+  import ElixirTypes.Vendored.Module.Types.{Helpers, Descr}
 
   # We limit the size of the union for two reasons:
   # To avoid really large outputs in reports and to
@@ -34,12 +34,20 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     |> Enum.map(fn {key, type} when is_atom(key) ->
       tuple([atom([key]), type])
     end)
-    |> Enum.reduce(&union/2)
+    |> Enum.reduce(&opt_union/2)
     |> list()
   end
 
   fas = list(tuple([atom(), integer()]))
-  struct_info = list(closed_map(default: if_set(term()), field: atom()))
+
+  struct_info =
+    list(
+      closed_map(
+        default: {term(), true},
+        field: {atom(), false},
+        required: {boolean(), true}
+      )
+    )
 
   shared_info = [
     attributes: list(tuple([atom(), list(term())])),
@@ -57,7 +65,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
       exports_md5: binary(),
       functions: fas,
       macros: fas,
-      struct: struct_info |> union(atom([nil]))
+      struct: struct_info |> opt_union(atom([nil]))
     ] ++ shared_info
 
   infos =
@@ -73,7 +81,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
        module: atom(),
        functions: fas,
        consolidated?: boolean(),
-       impls: union(atom([:not_consolidated]), tuple([atom([:consolidated]), list(atom())]))}
+       impls: opt_union(atom([:not_consolidated]), tuple([atom([:consolidated]), list(atom())]))}
     ]
 
   for {name, clauses} <- infos do
@@ -97,10 +105,10 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   send_destination =
     pid()
-    |> union(reference())
-    |> union(port())
-    |> union(atom())
-    |> union(tuple([atom(), atom()]))
+    |> opt_union(reference())
+    |> opt_union(port())
+    |> opt_union(atom())
+    |> opt_union(tuple([atom(), atom()]))
 
   basic_arith_2_args_clauses = [
     {[integer(), integer()], integer()},
@@ -109,16 +117,27 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     {[float(), float()], float()}
   ]
 
-  args_or_arity = union(list(term()), integer())
-  args_or_none = union(list(term()), atom([:none]))
-  extra_info = kw.(file: list(integer()), line: integer(), error_info: open_map())
+  args_or_arity = opt_union(list(term()), integer())
+  args_or_none = opt_union(list(term()), atom([:none]))
+  custom_info_key = opt_difference(atom(), atom([:file, :line, :error_info]))
+
+  # OTP declares the file entry in stacktrace_extrainfo() as unicode:chardata()
+  chardata = ElixirTypes.Vendored.Module.Types.Of.chardata()
+
+  extra_info =
+    list(
+      tuple([atom([:file]), chardata])
+      |> opt_union(tuple([atom([:line]), integer()]))
+      |> opt_union(tuple([atom([:error_info]), open_map()]))
+      |> opt_union(tuple([custom_info_key, term()]))
+    )
 
   raise_stacktrace =
     list(
       tuple([atom(), atom(), args_or_arity, extra_info])
-      |> union(tuple([atom(), atom(), args_or_arity]))
-      |> union(tuple([fun(), args_or_arity, extra_info]))
-      |> union(tuple([fun(), args_or_arity]))
+      |> opt_union(tuple([atom(), atom(), args_or_arity]))
+      |> opt_union(tuple([fun(), args_or_arity, extra_info]))
+      |> opt_union(tuple([fun(), args_or_arity]))
     )
 
   not_signature =
@@ -136,6 +155,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
       {[atom([left]), atom([right])], atom([left or right])}
     end
 
+  non_empty_tuple = opt_difference(open_tuple([]), tuple([]))
+
   for {mod, fun, clauses} <- [
         # :binary
         {:binary, :copy, [{[binary(), integer()], binary()}]},
@@ -146,7 +167,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {:erlang, :-, [{[integer()], integer()}, {[float()], float()}]},
         {:erlang, :-, basic_arith_2_args_clauses},
         {:erlang, :*, basic_arith_2_args_clauses},
-        {:erlang, :/, [{[union(integer(), float()), union(integer(), float())], float()}]},
+        {:erlang, :/,
+         [{[opt_union(integer(), float()), opt_union(integer(), float())], float()}]},
         {:erlang, :"/=", [{[term(), term()], boolean()}]},
         {:erlang, :"=/=", [{[term(), term()], boolean()}]},
         {:erlang, :<, [{[term(), term()], boolean()}]},
@@ -176,12 +198,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {:erlang, :bsr, [{[integer(), integer()], integer()}]},
         {:erlang, :bxor, [{[integer(), integer()], integer()}]},
         {:erlang, :byte_size, [{[bitstring()], integer()}]},
-        {:erlang, :ceil, [{[union(integer(), float())], integer()}]},
+        {:erlang, :ceil, [{[opt_union(integer(), float())], integer()}]},
         {:erlang, :div, [{[integer(), integer()], integer()}]},
         {:erlang, :error, [{[term()], none()}]},
         {:erlang, :error, [{[term(), args_or_none], none()}]},
         {:erlang, :error, [{[term(), args_or_none, kw.(error_info: open_map())], none()}]},
-        {:erlang, :floor, [{[union(integer(), float())], integer()}]},
+        {:erlang, :floor, [{[opt_union(integer(), float())], integer()}]},
         {:erlang, :function_exported, [{[atom(), atom(), integer()], boolean()}]},
         {:erlang, :integer_to_binary, [{[integer()], binary()}]},
         {:erlang, :integer_to_binary, [{[integer(), integer()], binary()}]},
@@ -199,12 +221,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {:erlang, :make_tuple, [{[integer(), term()], tuple()}]},
         {:erlang, :map_size, [{[open_map()], integer()}]},
         {:erlang, :node, [{[], atom()}]},
-        {:erlang, :node, [{[pid() |> union(reference()) |> union(port())], atom()}]},
+        {:erlang, :node, [{[pid() |> opt_union(reference()) |> opt_union(port())], atom()}]},
         {:erlang, :not, not_signature},
         {:erlang, :or, or_signature},
         {:erlang, :raise, [{[atom([:error, :exit, :throw]), term(), raise_stacktrace], none()}]},
         {:erlang, :rem, [{[integer(), integer()], integer()}]},
-        {:erlang, :round, [{[union(integer(), float())], integer()}]},
+        {:erlang, :round, [{[opt_union(integer(), float())], integer()}]},
         {:erlang, :self, [{[], pid()}]},
         {:erlang, :spawn, [{[fun(0)], pid()}]},
         {:erlang, :spawn, [{mfargs, pid()}]},
@@ -212,35 +234,38 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {:erlang, :spawn_link, [{mfargs, pid()}]},
         {:erlang, :spawn_monitor, [{[fun(0)], tuple([pid(), reference()])}]},
         {:erlang, :spawn_monitor, [{mfargs, tuple([pid(), reference()])}]},
-        {:erlang, :split_binary, [{[binary(), integer()], tuple([binary(), binary()])}]},
+        {:erlang, :split_binary,
+         [
+           {[binary(), integer()], tuple([binary(), binary()])},
+           {[bitstring_no_binary(), integer()], tuple([binary(), bitstring_no_binary()])}
+         ]},
         {:erlang, :tuple_size, [{[open_tuple([])], integer()}]},
-        {:erlang, :trunc, [{[union(integer(), float())], integer()}]},
-
-        # TODO: Replace term()/dynamic() by parametric types
+        {:erlang, :trunc, [{[opt_union(integer(), float())], integer()}]},
         {:erlang, :++,
          [
            {[empty_list(), term()], dynamic(term())},
            {[non_empty_list(term()), term()], dynamic(non_empty_list(term(), term()))}
          ]},
         {:erlang, :--, [{[list(term()), list(term())], dynamic(list(term()))}]},
-        {:erlang, :delete_element, [{[integer(), open_tuple([])], dynamic(open_tuple([]))}]},
+        {:erlang, :delete_element, [{[integer(), non_empty_tuple], dynamic(open_tuple([]))}]},
         {:erlang, :hd, [{[non_empty_list(term(), term())], dynamic()}]},
-        {:erlang, :element, [{[integer(), open_tuple([])], dynamic()}]},
+        {:erlang, :element, [{[integer(), non_empty_tuple], dynamic()}]},
         {:erlang, :insert_element,
-         [{[integer(), open_tuple([]), term()], dynamic(open_tuple([]))}]},
+         [{[integer(), open_tuple([]), term()], dynamic(non_empty_tuple)}]},
         {:erlang, :list_to_tuple, [{[list(term())], dynamic(open_tuple([]))}]},
         {:erlang, :map_get, [{[term(), open_map()], term()}]},
         {:erlang, :max, [{[term(), term()], dynamic()}]},
         {:erlang, :min, [{[term(), term()], dynamic()}]},
         {:erlang, :send, [{[send_destination, term()], dynamic()}]},
-        {:erlang, :setelement, [{[integer(), open_tuple([]), term()], dynamic(open_tuple([]))}]},
+        {:erlang, :setelement,
+         [{[integer(), non_empty_tuple, term()], dynamic(non_empty_tuple)}]},
         {:erlang, :tl, [{[non_empty_list(term(), term())], dynamic()}]},
         {:erlang, :tuple_to_list, [{[open_tuple([])], dynamic(list(term()))}]},
 
         ## Kernel
-        {Kernel, :elem, [{[open_tuple([]), integer()], dynamic()}]},
+        {Kernel, :elem, [{[non_empty_tuple, integer()], dynamic()}]},
         {Kernel, :is_map_key, [{[open_map(), term()], boolean()}]},
-        {Kernel, :put_elem, [{[open_tuple([]), integer(), term()], dynamic(open_tuple([]))}]},
+        {Kernel, :put_elem, [{[non_empty_tuple, integer(), term()], dynamic(non_empty_tuple)}]},
 
         ## Lists
         {:lists, :member,
@@ -252,9 +277,10 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         ## Map
         {Map, :delete, [{[open_map(), term()], open_map()}]},
         {Map, :fetch,
-         [{[open_map(), term()], tuple([atom([:ok]), term()]) |> union(atom([:error]))}]},
+         [{[open_map(), term()], tuple([atom([:ok]), term()]) |> opt_union(atom([:error]))}]},
         {Map, :fetch!, [{[open_map(), term()], term()}]},
-        {Map, :from_struct, [{[open_map()], open_map(__struct__: not_set())}]},
+        {Map, :from_struct,
+         [{[open_map(__struct__: {atom(), false})], open_map(__struct__: {none(), true})}]},
         {Map, :get, [{[open_map(), term()], term()}]},
         {Map, :get, [{[open_map(), term(), term()], term()}]},
         {Map, :get_lazy, [{[open_map(), term(), fun(0)], term()}]},
@@ -271,22 +297,24 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {Map, :replace_lazy, [{[open_map(), term(), fun(1)], open_map()}]},
         {Map, :update, [{[open_map(), term(), term(), fun(1)], open_map()}]},
         {Map, :update!, [{[open_map(), term(), fun(1)], open_map()}]},
-        {Tuple, :delete_at, [{[open_tuple([]), integer()], dynamic(open_tuple([]))}]},
+        {Tuple, :delete_at, [{[non_empty_tuple, integer()], dynamic(open_tuple([]))}]},
         {Tuple, :duplicate, [{[term(), integer()], tuple()}]},
-        {Tuple, :insert_at, [{[open_tuple([]), integer(), term()], dynamic(open_tuple([]))}]},
+        {Tuple, :insert_at, [{[open_tuple([]), integer(), term()], dynamic(non_empty_tuple)}]},
         {:maps, :from_keys, [{[list(term()), term()], open_map()}]},
         {:maps, :find,
-         [{[term(), open_map()], tuple([atom([:ok]), term()]) |> union(atom([:error]))}]},
+         [{[term(), open_map()], tuple([atom([:ok]), term()]) |> opt_union(atom([:error]))}]},
         {:maps, :get, [{[term(), open_map()], term()}]},
         {:maps, :is_key, [{[term(), open_map()], boolean()}]},
         {:maps, :keys, [{[open_map()], list(term())}]},
         {:maps, :put, [{[term(), term(), open_map()], open_map()}]},
         {:maps, :remove, [{[term(), open_map()], open_map()}]},
         {:maps, :take,
-         [{[term(), open_map()], tuple([term(), open_map()]) |> union(atom([:error]))}]},
+         [{[term(), open_map()], tuple([term(), open_map()]) |> opt_union(atom([:error]))}]},
         {:maps, :to_list, [{[open_map()], list(tuple([term(), term()]))}]},
         {:maps, :update, [{[term(), term(), open_map()], open_map()}]},
-        {:maps, :values, [{[open_map()], list(term())}]}
+        {:maps, :values, [{[open_map()], list(term())}]},
+        {String, :to_existing_atom, [{[binary(), non_empty_list(atom())], atom()}]},
+        {List, :to_existing_atom, [{[list(integer()), non_empty_list(atom())], atom()}]}
       ] do
     [arity] = Enum.map(clauses, fn {args, _return} -> length(args) end) |> Enum.uniq()
 
@@ -299,7 +327,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           domain =
             clauses
             |> Enum.map(fn {args, _} -> args end)
-            |> Enum.zip_with(fn types -> Enum.reduce(types, &union/2) end)
+            |> Enum.zip_with(fn types -> Enum.reduce(types, &opt_union/2) end)
 
           {:strong, domain, clauses}
       end
@@ -316,9 +344,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     is_float: float(),
     is_function: fun(),
     is_integer: integer(),
-    is_list: union(empty_list(), non_empty_list(term(), term())),
+    is_list: opt_union(empty_list(), non_empty_list(term(), term())),
     is_map: open_map(),
-    is_number: union(float(), integer()),
+    is_number: opt_union(float(), integer()),
     is_pid: pid(),
     is_port: port(),
     is_reference: reference(),
@@ -330,7 +358,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
       {:strong, [term()],
        [
          {[type], atom([true])},
-         {[negation(type)], atom([false])}
+         {[ElixirTypes.Vendored.Module.Types.Descr.opt_negation(type)], atom([false])}
        ]}
 
     def signature(:erlang, unquote(guard), 1),
@@ -344,7 +372,11 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           {:strong, [term(), integer(), integer()],
            [
              {[integer(), integer(), integer()], boolean()},
-             {[negation(integer()), integer(), integer()], atom([false])}
+             {[
+                ElixirTypes.Vendored.Module.Types.Descr.opt_negation(integer()),
+                integer(),
+                integer()
+              ], atom([false])}
            ]}
         )
       )
@@ -373,7 +405,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   def remote(mod, fun, args, expected, expr, stack, context, of_fun) do
     arity = length(args)
 
-    case :elixir_types_1_20_rewrite.inline(mod, fun, arity) do
+    case :elixir_types_rewrite.inline(mod, fun, arity) do
       {new_mod, new_fun} ->
         do_remote(new_mod, new_fun, args, expected, expr, stack, context, of_fun)
 
@@ -428,7 +460,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     end
   end
 
-  defp do_remote(:erlang, name, [left, right], expected, expr, stack, context, of_fun)
+  defp do_remote(:erlang, name, [left, right], _expected, expr, stack, context, of_fun)
        when name in [:min, :max] do
     # While comparison between distinct types are allowed,
     # we check for disjointedness, so we effectively require
@@ -442,9 +474,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     #     a and not number(), b and not number() -> a and b
     #
     # However, during inference, we type it as `a, b -> a and b` only.
-    {left_type, context} = of_fun.(left, expected, expr, stack, context)
-    {right_type, context} = of_fun.(right, expected, expr, stack, context)
-    result = union(left_type, right_type)
+    # Either argument may be discarded based on term ordering, so the expected
+    # type imposes no restriction on either argument nor on the result: all we
+    # know is that the result is one of the two, so it is always their union.
+    {left_type, context} = of_fun.(left, term(), expr, stack, context)
+    {right_type, context} = of_fun.(right, term(), expr, stack, context)
+    result = return(opt_union(left_type, right_type), [left_type, right_type], stack)
 
     if error = mismatched_ordered_comparison(left_type, right_type, stack) do
       remote_error(error, :erlang, name, 2, expr, stack, context)
@@ -669,10 +704,18 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
               {type, context} = of_fun.(literal, term(), expr, stack, context)
 
               if singleton?(type) do
-                acc = if polarity, do: union(acc, type), else: intersection(acc, negation(type))
+                acc =
+                  if polarity,
+                    do: opt_union(acc, type),
+                    else:
+                      opt_intersection(
+                        acc,
+                        ElixirTypes.Vendored.Module.Types.Descr.opt_negation(type)
+                      )
+
                 {acc, all_singleton?, context}
               else
-                acc = if polarity, do: union(acc, type), else: acc
+                acc = if polarity, do: opt_union(acc, type), else: acc
                 {acc, false, context}
               end
             end)
@@ -680,8 +723,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           {arg_type, context} = of_fun.(arg, expected, expr, stack, context)
 
           cond do
-            # expected can have dynamic terms but, since we have verified
-            # them to be singletons, we can compute the upper bound.
+            # We want to check that arg_type is always within the expected one,
+            # even with dynamic, in order to return the exact boolean result
             singleton? and subtype?(arg_type, upper_bound(expected)) ->
               {return, context}
 
@@ -692,7 +735,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
             # Nothing in common between left and right, emit a warning
             disjoint?(arg_type, expected) ->
               error = {:mismatched_comparison, arg_type, list(expected)}
-              remote_error(error, :lists, :member, 2, expr, stack, context)
+              {_, context} = remote_error(error, :lists, :member, 2, expr, stack, context)
+              {if(polarity, do: @atom_false, else: @atom_true), context}
 
             true ->
               {return(boolean(), [arg_type, expected], stack), context}
@@ -710,9 +754,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   @empty_list empty_list()
   @non_empty_list non_empty_list(term())
-  @list union(empty_list(), non_empty_list(term()))
+  @list opt_union(empty_list(), non_empty_list(term()))
   @empty_map empty_map()
-  @non_empty_map difference(open_map(), empty_map())
+  @non_empty_map opt_difference(open_map(), empty_map())
 
   # Limit the size of tuples to 16 entries
   # as otherwise we may create large nodes
@@ -772,7 +816,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
               {tuple(List.duplicate(term(), literal)), true}
 
             :tuple_size ->
-              {difference(open_tuple([]), tuple(List.duplicate(term(), literal))), true}
+              {opt_difference(open_tuple([]), tuple(List.duplicate(term(), literal))), true}
           end
 
         {actual, context} = of_fun.(arg, expected, expr, stack, context)
@@ -803,8 +847,15 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         # This logic mirrors the code in `Pattern.of_pattern_tree`
         # If it is a singleton, we can always be precise
         if singleton?(type) do
-          expected = if polarity, do: type, else: negation(type)
+          expected =
+            if polarity,
+              do: type,
+              else: ElixirTypes.Vendored.Module.Types.Descr.opt_negation(type)
+
           {arg_type, context} = of_fun.(arg, expected, expr, stack, context)
+
+          # We want to check that arg_type is always within the expected one,
+          # even with dynamic, in order to return the exact boolean result
           result = if subtype?(arg_type, upper_bound(expected)), do: return, else: boolean()
 
           # Because reverse polarity means we will infer negated types
@@ -817,7 +868,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
               # We are checking for `not x == 1` or similar, we can't say anything about x
               polarity == false -> term()
               # We are checking for `x == 1`, make sure x is integer or float
-              name in [:==, :"/="] -> numberize(type)
+              name in [:==, :"/="] -> numberize_unions_or_term(type)
               # Otherwise we have the literal type as is
               true -> type
             end
@@ -844,30 +895,34 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
       skip_check? or not is_warning(stack) ->
         {result, context}
 
-      name in [:==, :"/="] and number_type?(left_type) and number_type?(right_type) ->
+      not disjoint?(left_type, right_type) ->
         {result, context}
 
-      # This check is incomplete. After all, we could have the number type nested
-      # inside a tuple or a list and the comparison would still be valid.
-      # However, nested comparison between distinct numbers is very uncommon,
-      # so we only check the direct value here.
-      disjoint?(left_type, right_type) ->
-        error = {:mismatched_comparison, left_type, right_type}
-        remote_error(error, :erlang, name, 2, expr, stack, context)
+      # `==` coerces integers and floats, at the top-level and nested inside
+      # containers alike, so `{1} == {1.0}` holds even though the types are
+      # disjoint as sets. `numberize_unions_or_term/1` closes both sides over
+      # that coercion. `=:=` has no such coercion, so disjointedness settles
+      # it right away.
+      name in [:==, :"/="] and
+          not disjoint?(numberize_unions_or_term(left_type), numberize_unions_or_term(right_type)) ->
+        {result, context}
 
       true ->
-        {result, context}
+        error = {:mismatched_comparison, left_type, right_type}
+        remote_error(error, :erlang, name, 2, expr, stack, context)
     end
   end
 
   defp mismatched_ordered_comparison(left_type, right_type, stack) do
     if is_warning(stack) do
       cond do
-        # These checks are incomplete. After all, we could have numbers and
-        # structs nested inside tuples or lists, but we only check the direct
-        # value here.
-        not (number_type?(left_type) and number_type?(right_type)) and
-            disjoint?(left_type, right_type) ->
+        # Ordered comparisons compare numbers by value, at the top-level and
+        # nested inside containers alike, so `numberize_unions_or_term/1`
+        # closes both sides over that coercion before we call them distinct.
+        #
+        # The struct check below is still incomplete: we could have structs
+        # nested inside tuples or lists, but we only check the direct value.
+        disjoint?(numberize_unions_or_term(left_type), numberize_unions_or_term(right_type)) ->
           {:mismatched_comparison, left_type, right_type}
 
         match?({false, _}, map_fetch_key(dynamic(left_type), :__struct__)) and
@@ -911,13 +966,13 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   defp expected_order(_, :<, 0), do: :none
 
   defp expected_order(:tuple_size, :<, size),
-    do: {difference(open_tuple([]), open_tuple(List.duplicate(term(), size))), true}
+    do: {opt_difference(open_tuple([]), open_tuple(List.duplicate(term(), size))), true}
 
   defp expected_order(:tuple_size, :"=<", 0),
     do: {tuple([]), true}
 
   defp expected_order(:tuple_size, :"=<", size),
-    do: {difference(open_tuple([]), open_tuple(List.duplicate(term(), size + 1))), true}
+    do: {opt_difference(open_tuple([]), open_tuple(List.duplicate(term(), size + 1))), true}
 
   defp expected_order(:tuple_size, :>, size),
     do: {open_tuple(List.duplicate(term(), size + 1)), true}
@@ -973,7 +1028,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
       {:strong, [term(), integer()],
        [
          {[type, integer()], atom([true])},
-         {[negation(type), integer()], atom([false])}
+         {[ElixirTypes.Vendored.Module.Types.Descr.opt_negation(type), integer()], atom([false])}
        ]}
 
     {info, filter_domain(info, expected, 2), context}
@@ -984,11 +1039,16 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     info =
       {:strong, [term(), open_map()],
        [
-         {[term(), open_map([{key, term()}])], atom([true])},
-         {[term(), open_map([{key, not_set()}])], atom([false])}
+         {[term(), open_map([{key, {term(), false}}])], atom([true])},
+         {[term(), open_map([{key, {none(), true}}])], atom([false])}
        ]}
 
     {info, filter_domain(info, expected, 2), context}
+  end
+
+  def remote_domain(:maps, :is_key, [key, map], expected, meta, stack, context)
+      when is_atom(key) do
+    remote_domain(:erlang, :is_map_key, [key, map], expected, meta, stack, context)
   end
 
   def remote_domain(Kernel, :is_map_key, [_map, key], expected, _meta, _stack, context)
@@ -996,49 +1056,54 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     info =
       {:strong, [open_map(), term()],
        [
-         {[open_map([{key, term()}]), term()], atom([true])},
-         {[open_map([{key, not_set()}]), term()], atom([false])}
+         {[open_map([{key, {term(), false}}]), term()], atom([true])},
+         {[open_map([{key, {none(), true}}]), term()], atom([false])}
        ]}
 
     {info, filter_domain(info, expected, 2), context}
   end
 
+  def remote_domain(Map, :has_key?, [map, key], expected, meta, stack, context)
+      when is_atom(key) do
+    remote_domain(Kernel, :is_map_key, [map, key], expected, meta, stack, context)
+  end
+
   def remote_domain(:erlang, :map_get, [key, _], expected, _meta, _stack, context)
       when is_atom(key) do
-    domain = [term(), open_map([{key, expected}])]
+    domain = [term(), open_map([{key, {expected, false}}])]
     {{:strong, nil, [{domain, term()}]}, domain, context}
   end
 
   def remote_domain(Map, :fetch!, [_, key], expected, _meta, _stack, context) when is_atom(key) do
-    domain = [open_map([{key, expected}]), term()]
+    domain = [open_map([{key, {expected, false}}]), term()]
     {{:strong, nil, [{domain, term()}]}, domain, context}
   end
 
   def remote_domain(:maps, :get, [key, _], expected, _meta, _stack, context) when is_atom(key) do
-    domain = [term(), open_map([{key, expected}])]
+    domain = [term(), open_map([{key, {expected, false}}])]
     {{:strong, nil, [{domain, term()}]}, domain, context}
   end
 
   def remote_domain(Map, :replace!, [_, key, _], _expected, _meta, _stack, context)
       when is_atom(key) do
-    domain = [open_map([{key, term()}]), term(), term()]
+    domain = [open_map([{key, {term(), false}}]), term(), term()]
     {{:strong, nil, [{domain, open_map()}]}, domain, context}
   end
 
   def remote_domain(:maps, :update, [key, _, _], _expected, _meta, _stack, context)
       when is_atom(key) do
-    domain = [term(), term(), open_map([{key, term()}])]
+    domain = [term(), term(), open_map([{key, {term(), false}}])]
     {{:strong, nil, [{domain, open_map()}]}, domain, context}
   end
 
   def remote_domain(Map, :pop!, [_, key], _expected, _meta, _stack, context) when is_atom(key) do
-    domain = [open_map([{key, term()}]), term()]
+    domain = [open_map([{key, {term(), false}}]), term()]
     {{:strong, nil, [{domain, tuple([term(), open_map()])}]}, domain, context}
   end
 
   def remote_domain(Map, :update!, [_, key, _], _expected, _meta, _stack, context)
       when is_atom(key) do
-    domain = [open_map([{key, term()}]), term(), fun(1)]
+    domain = [open_map([{key, {term(), false}}]), term(), fun(1)]
     {{:strong, nil, [{domain, open_map()}]}, domain, context}
   end
 
@@ -1078,11 +1143,22 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     end
   end
 
+  defp remote_apply(:erlang, :element, info, [_index, tuple] = args_types, stack) do
+    remote_apply_tuple_element(info, args_types, tuple, stack)
+  end
+
   defp remote_apply(:erlang, :map_get, _info, [key, map] = args_types, stack) do
     case map_get(map, key) do
       {:ok, value} -> {:ok, return(value, args_types, stack)}
       :badmap -> {:error, badremote(:erlang, :map_get, args_types)}
       :error -> {:error, {:badkeydomain, map, key, "raise"}}
+    end
+  end
+
+  defp remote_apply(:erlang, :send, info, [_dest, message] = args_types, stack) do
+    case remote_apply(info, args_types, stack) do
+      {:ok, _type} -> {:ok, return(message, args_types, stack)}
+      other -> other
     end
   end
 
@@ -1093,19 +1169,71 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     end
   end
 
+  defp remote_apply(:erlang, :++, _info, [left, right], stack) do
+    # TODO: remove once we add parametric types, this will just be:
+    # empty_list(), a -> a
+    # non_empty_list(elem), a -> non_empty_list(elem, a)
+    case list_of(left) do
+      {empty_list?, list_of} ->
+        left_result =
+          if empty_list? do
+            right
+          else
+            none()
+          end
+
+        right_result =
+          if list_of do
+            non_empty_list(list_of, right)
+          else
+            none()
+          end
+
+        {:ok, return(opt_union(left_result, right_result), [left, right], stack)}
+
+      :badproperlist ->
+        {:error, badremote(:erlang, :++, [left, right])}
+    end
+  end
+
+  defp remote_apply(:erlang, :--, _info, [left, right], stack) do
+    # TODO: remove once we add parametric types, this will just be:
+    # list(a), list(term()) -> list(a)
+    case {list_of(left), list_of(right)} do
+      {{_, list_of}, {_, _}} ->
+        result = if list_of, do: list(list_of), else: empty_list()
+        {:ok, return(result, [left, right], stack)}
+
+      _ ->
+        {:error, badremote(:erlang, :--, [left, right])}
+    end
+  end
+
+  defp remote_apply(Kernel, :elem, info, [tuple, _index] = args_types, stack) do
+    remote_apply_tuple_element(info, args_types, tuple, stack)
+  end
+
   @struct_key atom([:__struct__])
   @nil_atom atom([nil])
 
-  defp remote_apply(Map, :from_struct, _info, [map] = args_types, stack) do
-    case map_update(map, @struct_key, not_set(), false, true) do
-      {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
-      :badmap -> {:error, badremote(Map, :from_struct, args_types)}
-      {:error, _errors} -> {:ok, map}
+  defp remote_apply(Map, :from_struct, info, [map] = args_types, stack) do
+    case remote_apply(info, args_types, stack) do
+      {:ok, _type} ->
+        case map_update(map, @struct_key, :delete, :force, false) do
+          {_value, descr, _errors} ->
+            {:ok, return(descr, args_types, stack)}
+
+          _ ->
+            {:error, badremote(Map, :from_struct, args_types)}
+        end
+
+      other ->
+        other
     end
   end
 
   defp remote_apply(Map, :delete, _info, [map, key] = args_types, stack) do
-    case map_update(map, key, not_set(), false, true) do
+    case map_update(map, key, :delete, :force, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(Map, :delete, args_types)}
       {:error, _errors} -> {:ok, map}
@@ -1115,7 +1243,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   defp remote_apply(Map, :fetch, _info, [map, key] = args_types, stack) do
     case map_get(map, key) do
       {_, value} ->
-        result = tuple([atom([:ok]), value]) |> union(atom([:error]))
+        result = tuple([atom([:ok]), value]) |> opt_union(atom([:error]))
         {:ok, return(result, args_types, stack)}
 
       :badmap ->
@@ -1136,7 +1264,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   defp remote_apply(Map, :get, _info, [map, key] = args_types, stack) do
     case map_get(map, key) do
-      {:ok, value} -> {:ok, return(union(value, @nil_atom), args_types, stack)}
+      {:ok, value} -> {:ok, return(opt_union(value, @nil_atom), args_types, stack)}
       :badmap -> {:error, badremote(Map, :get, args_types)}
       :error -> {:error, {:badkeydomain, map, key, @nil_atom}}
     end
@@ -1144,17 +1272,17 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   defp remote_apply(Map, :get, _info, [map, key, default] = args_types, stack) do
     case map_get(map, key) do
-      {:ok, value} -> {:ok, return(union(value, default), args_types, stack)}
+      {:ok, value} -> {:ok, return(opt_union(value, default), args_types, stack)}
       :badmap -> {:error, badremote(Map, :get, args_types)}
       :error -> {:error, {:badkeydomain, map, key, default}}
     end
   end
 
   defp remote_apply(Map, :get_lazy, _info, [map, key, fun] = args_types, stack) do
-    case fun_apply(fun, []) do
+    case fun_apply(fun, [], stack.mode == :static) do
       {:ok, default} ->
         case map_get(map, key) do
-          {:ok, value} -> {:ok, return(union(value, default), args_types, stack)}
+          {:ok, value} -> {:ok, return(opt_union(value, default), args_types, stack)}
           :badmap -> {:error, badremote(Map, :get_lazy, args_types)}
           :error -> {:error, {:badkeydomain, map, key, default}}
         end
@@ -1169,7 +1297,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :put_new_lazy, _info, [map, key, fun] = args_types, stack) do
-    case fun_apply(fun, []) do
+    case fun_apply(fun, [], stack.mode == :static) do
       {:ok, value} -> map_put_new(map, key, value, :put_new_lazy, args_types, stack)
       reason -> {:error, {:badapply, fun, [], reason}}
     end
@@ -1182,9 +1310,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         _ -> args_types
       end
 
-    case map_update(map, key, not_set(), true, false) do
+    case map_update(map, key, :delete, :keep, true) do
       {value, descr, _errors} ->
-        value = union(value, default)
+        value = opt_union(value, default)
         {:ok, return(tuple([value, descr]), args_types, stack)}
 
       :badmap ->
@@ -1196,11 +1324,11 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :pop_lazy, _info, [map, key, fun] = args_types, stack) do
-    case fun_apply(fun, []) do
+    case fun_apply(fun, [], stack.mode == :static) do
       {:ok, default} ->
-        case map_update(map, key, not_set(), true, false) do
+        case map_update(map, key, :delete, :keep, true) do
           {value, descr, _errors} ->
-            value = union(value, default)
+            value = opt_union(value, default)
             {:ok, return(tuple([value, descr]), args_types, stack)}
 
           :badmap ->
@@ -1216,7 +1344,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :put, _info, [map, key, value] = args_types, stack) do
-    case map_update(map, key, value, false, true) do
+    case map_update(map, key, value, :force, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(Map, :put, args_types)}
       {:error, _errors} -> {:ok, map}
@@ -1224,7 +1352,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :pop!, _info, [map, key] = args_types, stack) do
-    case map_update(map, key, not_set(), true, false) do
+    case map_update(map, key, :delete, :reject, true) do
       {value, descr, _errors} -> {:ok, return(tuple([value, descr]), args_types, stack)}
       :badmap -> {:error, badremote(Map, :pop!, args_types)}
       {:error, _errors} -> {:error, {:badkeydomain, map, key, "raise"}}
@@ -1232,9 +1360,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :replace, _info, [map, key, value] = args_types, stack) do
-    fun = fn optional?, _type -> if optional?, do: if_set(value), else: value end
-
-    case map_update_fun(map, key, fun, false, false) do
+    case map_update(map, key, upper_bound(value), :keep, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(Map, :replace, args_types)}
       {:error, _errors} -> {:error, {:badkeydomain, map, key, "do nothing"}}
@@ -1242,9 +1368,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(Map, :replace!, _info, [map, key, value] = args_types, stack) do
-    fun = fn optional?, _type -> if optional?, do: if_set(value), else: value end
-
-    case map_update_fun(map, key, fun, false, false) do
+    case map_update(map, key, upper_bound(value), :reject, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(Map, :replace!, args_types)}
       {:error, _errors} -> {:error, {:badkeydomain, map, key, "raise"}}
@@ -1269,18 +1393,20 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           _ -> map
         end
 
-      fun_apply = fn optional?, arg_type ->
+      # `fun` is the inferred function type; this adapter computes its return type.
+      fun_apply = fn arg_type, optional? ->
         if empty?(arg_type) do
-          default
+          {default, false}
         else
-          case fun_apply(fun, [arg_type]) do
-            {:ok, res} -> if optional?, do: union(res, default), else: res
+          case fun_apply_or_none(fun, [arg_type]) do
+            {:ok, res, _status} -> {if(optional?, do: opt_union(res, default), else: res), false}
             reason -> throw({:badapply, reason, [arg_type]})
           end
         end
       end
 
-      map_update_fun(map, key, fun_apply, false, true)
+      map_update_fun(map, key, fun_apply, :force, true)
+      |> map_update_check_callback(fun, gradual?(map))
     catch
       {:badapply, reason, args_types} ->
         {:error, {:badapply, fun, args_types, reason}}
@@ -1298,7 +1424,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   defp remote_apply(:maps, :find, _info, [key, map] = args_types, stack) do
     case map_get(map, key) do
       {_, value} ->
-        result = tuple([atom([:ok]), value]) |> union(atom([:error]))
+        result = tuple([atom([:ok]), value]) |> opt_union(atom([:error]))
         {:ok, return(result, args_types, stack)}
 
       :badmap ->
@@ -1318,21 +1444,26 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         if key_type == dynamic() or key_type == term() do
           {:ok, return(open_map(), args_types, stack)}
         else
-          value_type = if_set(value_type)
           domain_keys = to_domain_keys(key_type)
 
           keys =
-            case atom_fetch(key_type) do
+            case atom_fetch(dynamic(key_type)) do
               {:finite, atom_keys} -> [List.delete(domain_keys, :atom) | atom_keys]
               _ -> [domain_keys]
             end
 
-          map = closed_map(Enum.map(keys, &{&1, value_type}))
+          map =
+            closed_map(
+              Enum.map(keys, fn
+                key when is_atom(key) -> {key, {value_type, true}}
+                key -> {key, value_type}
+              end)
+            )
 
           map_and_maybe_empty_map =
             case empty_list? do
               true -> map
-              false -> difference(map, empty_map())
+              false -> opt_difference(map, empty_map())
             end
 
           {:ok, return(map_and_maybe_empty_map, args_types, stack)}
@@ -1359,7 +1490,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(:maps, :put, _info, [key, value, map] = args_types, stack) do
-    case map_update(map, key, value, false, true) do
+    case map_update(map, key, value, :force, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(:maps, :put, args_types)}
       {:error, _errors} -> {:ok, map}
@@ -1367,7 +1498,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(:maps, :remove, _info, [key, map] = args_types, stack) do
-    case map_update(map, key, not_set(), false, true) do
+    case map_update(map, key, :delete, :force, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(:maps, :remove, args_types)}
       {:error, _errors} -> {:ok, map}
@@ -1375,9 +1506,9 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(:maps, :take, _info, [key, map] = args_types, stack) do
-    case map_update(map, key, not_set(), true, false) do
+    case map_update(map, key, :delete, :reject, true) do
       {value, descr, _errors} ->
-        result = union(tuple([value, descr]), atom([:error]))
+        result = opt_union(tuple([value, descr]), atom([:error]))
         {:ok, return(result, args_types, stack)}
 
       :badmap ->
@@ -1396,9 +1527,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   defp remote_apply(:maps, :update, _info, [key, value, map] = args_types, stack) do
-    fun = fn optional?, _type -> if optional?, do: if_set(value), else: value end
-
-    case map_update_fun(map, key, fun, false, false) do
+    case map_update(map, key, upper_bound(value), :reject, false) do
       {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
       :badmap -> {:error, badremote(:maps, :update, args_types)}
       {:error, _errors} -> {:error, {:badkeydomain, map, key, "raise"}}
@@ -1408,12 +1537,51 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   defp remote_apply(:maps, :values, _info, [map], stack) do
     case map_to_list(map, fn _key, value -> value end) do
       {:ok, list_type} -> {:ok, return(list_type, [map], stack)}
-      :badmap -> {:error, badremote(:maps, :keys, [map])}
+      :badmap -> {:error, badremote(:maps, :values, [map])}
+    end
+  end
+
+  defp remote_apply(mod, :to_existing_atom, info, [_string, list] = args_types, stack)
+       when mod in [String, List] do
+    # TODO: remove once we add parametric types, this will just be:
+    # binary(), non_empty_list(a) -> a when a: atom()
+
+    case remote_apply(info, args_types, stack) do
+      {:ok, _} ->
+        # If list is a dynamic type, remote_apply only guarantees compatibility,
+        # and therefore we may still have improper lists or lists of dynamic().
+        # Note we cannot have static empty lists, as those would fail on remote_apply,
+        # but we can have dynamic empty lists (which we should ignore)
+        case list_of(list) do
+          {_empty_list, refined_atom} when is_descr(refined_atom) ->
+            {:ok, return(opt_intersection(refined_atom, atom()), args_types, stack)}
+
+          :badproperlist ->
+            {:error, badremote(mod, :to_existing_atom, args_types)}
+        end
+
+      other ->
+        other
     end
   end
 
   defp remote_apply(_mod, _fun, info, args_types, stack) do
     remote_apply(info, args_types, stack)
+  end
+
+  defp remote_apply_tuple_element(info, args_types, tuple, stack) do
+    # TODO: Convert this into a regular type signature {...a} and not {}, integer -> a
+    with {:ok, fallback} <- remote_apply(info, args_types, stack) do
+      case tuple_values(tuple) do
+        :badtuple ->
+          # This is not virtually possible, since remote apply validates the arguments.
+          # So returning the fallback is acceptable.
+          {:ok, fallback}
+
+        values ->
+          {:ok, return(values, args_types, stack)}
+      end
+    end
   end
 
   defp remote_apply(:none, _args_types, _stack) do
@@ -1451,10 +1619,10 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           Enum.reduce(modules, {none(), false, context}, fn module, {type, fallback?, context} ->
             case signature(module, fun, arity, meta, stack, context) do
               {{:strong, _, clauses}, context} ->
-                {union(type, fun_from_non_overlapping_clauses(clauses)), fallback?, context}
+                {opt_union(type, fun_from_non_overlapping_clauses(clauses)), fallback?, context}
 
               {{:infer, _, clauses}, context} when length(clauses) <= @max_clauses ->
-                {union(type, fun_from_inferred_clauses(clauses)), fallback?, context}
+                {opt_union(type, fun_from_inferred_clauses(clauses)), fallback?, context}
 
               {_, context} ->
                 {type, true, context}
@@ -1507,7 +1675,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {:none, context}
 
       stack.mode == :infer ->
-        case ElixirTypes.Vendored.Elixir1_20.CompilerSupport.fetch_export(
+        case ElixirTypes.Vendored.CompilerSupport.fetch_export(
                stack.cache,
                module,
                fun,
@@ -1525,7 +1693,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         end
 
       true ->
-        case ElixirTypes.Vendored.Elixir1_20.CompilerSupport.fetch_export(
+        case ElixirTypes.Vendored.CompilerSupport.fetch_export(
                stack.cache,
                module,
                fun,
@@ -1598,7 +1766,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   ## Funs
 
   def fun(fun_type, args_types, call, stack, context) do
-    case fun_apply(fun_type, args_types) do
+    case fun_apply(fun_type, args_types, stack.mode == :static) do
       {:ok, res} ->
         {res, context}
 
@@ -1754,15 +1922,22 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   ## Map helpers
 
   defp map_put_new(map, key, value, name, args_types, stack) do
-    fun = fn
-      true, type -> union(type, value)
-      false, type -> if empty?(type), do: value, else: type
-    end
+    # No update is needed when every possible key is already required.
+    with {:finite, [_ | _] = keys} <- atom_fetch(upper_bound(key)),
+         true <- Enum.all?(keys, &match?({false, _}, map_fetch_key(map, &1))) do
+      {:ok, return(map, args_types, stack)}
+    else
+      _ ->
+        fun = fn
+          type, true -> {opt_union(type, value), false}
+          type, false -> {if(empty?(type), do: value, else: type), false}
+        end
 
-    case map_update_fun(map, key, fun, false, true) do
-      {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
-      :badmap -> {:error, badremote(Map, name, args_types)}
-      {:error, _errors} -> {:ok, map}
+        case map_update_fun(map, key, fun, :force, false) do
+          {_value, descr, _errors} -> {:ok, return(descr, args_types, stack)}
+          :badmap -> {:error, badremote(Map, name, args_types)}
+          {:error, _errors} -> {:ok, map}
+        end
     end
   end
 
@@ -1774,14 +1949,18 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           _ -> map
         end
 
-      fun_apply = fn optional?, arg_type ->
-        case fun_apply(fun, [arg_type]) do
-          {:ok, res} -> if optional?, do: if_set(res), else: res
+      # Apply the inferred function type to each old field type, without executing it.
+      fun_apply = fn arg_type, optional? ->
+        case fun_apply_or_none(fun, [arg_type]) do
+          {:ok, res, _status} -> {res, optional?}
           reason -> throw({:badapply, reason, [arg_type]})
         end
       end
 
-      map_update_fun(map, key, fun_apply, false, false)
+      on_missing = if name == :replace_lazy, do: :keep, else: :reject
+
+      map_update_fun(map, key, fun_apply, on_missing, true)
+      |> map_update_check_callback(fun, gradual?(map))
     catch
       {:badapply, reason, args_types} ->
         {:error, {:badapply, fun, args_types, reason}}
@@ -1793,6 +1972,23 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   ## Application helpers
+
+  # Check all old values together: a single unmatched fragment must not reject the update.
+  defp map_update_check_callback({old_values, _descr, _errors} = result, fun, gradual?) do
+    if not empty?(old_values) do
+      arguments = [if(gradual?, do: dynamic(old_values), else: old_values)]
+
+      case fun_apply_or_none(fun, arguments) do
+        {:ok, _result, :ok} -> :ok
+        {:ok, _result, reason} -> throw({:badapply, reason, arguments})
+        reason -> throw({:badapply, reason, arguments})
+      end
+    end
+
+    result
+  end
+
+  defp map_update_check_callback(result, _fun, _gradual?), do: result
 
   defp domain(nil, [{domain, _}]), do: domain
   defp domain(domain, _clauses), do: domain
@@ -1811,7 +2007,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     case filter_domain(clauses, expected, [], true) do
       :none -> domain(domain, clauses)
       :all -> domain(domain, clauses)
-      args -> Enum.zip_with(args, fn types -> Enum.reduce(types, &union/2) end)
+      args -> Enum.zip_with(args, fn types -> Enum.reduce(types, &opt_union/2) end)
     end
   end
 
@@ -1835,7 +2031,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         {used, dynamic()}
 
       {_count, used, returns} ->
-        {used, returns |> Enum.reduce(&union/2) |> dynamic()}
+        {used, returns |> Enum.reduce(&opt_union/2) |> dynamic()}
     end
   end
 
@@ -1852,7 +2048,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
     # as a non disjoint check. So we skip checking compatibility twice.
     with true <- zip_compatible_or_only_gradual?(args_types, domain),
          {count, used, returns} when count > 0 <- apply_clauses(clauses, args_types, 0, 0, [], []) do
-      {used, returns |> Enum.reduce(&union/2) |> return(args_types, stack)}
+      {used, returns |> Enum.reduce(&opt_union/2) |> return(args_types, stack)}
     else
       _ -> :error
     end
@@ -1934,15 +2130,26 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           # When there is an argument error, we trace the arguments
           {message, elem(expr, 2), hints}
 
-        {:badarity, arities} ->
-          info =
-            case arities do
-              [arity] -> "function with arity #{arity}"
-              _ -> "function with arities #{Enum.join(arities, ",")}"
+        {:badarity, kind, arities} ->
+          arity = length(args_types)
+
+          # The hint only applies if the function may have the given arity
+          {info, mixed_arity?} =
+            case {kind, arities} do
+              {:positive, [single]} ->
+                {"function with arity #{single}", false}
+
+              {:positive, _} ->
+                {"function with arities #{Enum.join(arities, ",")}", arity in arities}
+
+              {:negative, _} ->
+                {"function with arities other than #{arity}", arity not in arities}
             end
 
+          hints = if mixed_arity?, do: [:mixed_arity], else: []
+
           message = """
-          expected a #{length(args_types)}-arity function on #{mfa_or_call}:
+          expected a #{arity}-arity function on #{mfa_or_call}:
 
               #{expr_to_string(expr) |> indent(4)}
 
@@ -1951,7 +2158,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
               #{to_quoted_string(fun_type) |> indent(4)}
           """
 
-          {message, elem(expr, 0), []}
+          {message, elem(expr, 0), hints}
 
         :badfun ->
           message = """
@@ -2199,8 +2406,8 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
                 {:consolidated, mods} ->
                   domain =
                     mods
-                    |> Enum.map(&ElixirTypes.Vendored.Elixir1_20.Module.Types.Of.impl/1)
-                    |> Enum.reduce(&union/2)
+                    |> Enum.map(&ElixirTypes.Vendored.Module.Types.Of.impl/1)
+                    |> Enum.reduce(&opt_union/2)
 
                   [{[domain], dynamic()}]
 
@@ -2263,9 +2470,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           format_traces(traces),
           """
 
-          While Elixir can compare across all types, you are comparing \
-          across types which are always disjoint, and the result is either \
-          always true or always false
+          While Elixir can compare across all types, you are comparing across types which are always disjoint
           """
         ])
     }
@@ -2308,7 +2513,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
           " is undefined (module ",
           inspect(module),
           " is not available or is yet to be defined)",
-          ElixirTypes.Vendored.Elixir1_20.CompilerSupport.hint_for_missing_module(
+          ElixirTypes.Vendored.CompilerSupport.hint_for_missing_module(
             module,
             fun,
             arity
@@ -2326,7 +2531,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
         IO.iodata_to_binary([
           Exception.format_mfa(module, fun, arity),
           " is undefined or private",
-          ElixirTypes.Vendored.Elixir1_20.CompilerSupport.hint_for_loaded_module(
+          ElixirTypes.Vendored.CompilerSupport.hint_for_loaded_module(
             module,
             fun,
             arity
@@ -2365,7 +2570,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   defp mfac({{:., _, [mod, fun]}, _, args}, _mod, _fun, _arity)
        when is_atom(mod) and is_atom(fun) do
     {mod, fun, args, converter} =
-      :elixir_types_1_20_rewrite.erl_to_ex(mod, fun, args)
+      :elixir_types_rewrite.erl_to_ex(mod, fun, args)
 
     {mod, fun, length(args), converter}
   end
@@ -2385,7 +2590,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   defp type_comparison_to_string(mod, fun, left, right) do
     {_, fun, _, _} =
-      :elixir_types_1_20_rewrite.erl_to_ex(mod, fun, [left, right])
+      :elixir_types_rewrite.erl_to_ex(mod, fun, [left, right])
 
     {fun, [], [to_quoted(left, collapse_structs: true), to_quoted(right, collapse_structs: true)]}
     |> Code.quoted_to_algebra(escape: false)
@@ -2422,10 +2627,10 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
              term_type?(actual) do
           actual |> to_quoted() |> Code.quoted_to_algebra(escape: false)
         else
-          common = intersection(actual, expected)
+          common = opt_intersection(actual, expected)
 
           uncommon_doc =
-            difference(actual, expected)
+            opt_difference(actual, expected)
             |> to_quoted()
             |> Code.quoted_to_algebra(escape: false)
             |> ansi_red()
@@ -2443,25 +2648,25 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
   end
 
   @composite_types non_empty_list(term(), term())
-                   |> union(tuple())
-                   |> union(open_map())
-                   |> union(fun())
+                   |> opt_union(tuple())
+                   |> opt_union(open_map())
+                   |> opt_union(fun())
 
   # If actual/expected have a composite type, computing the
-  # `intersection(actual, expected) or difference(actual, expected)`
+  # `opt_intersection(actual, expected) or opt_difference(actual, expected)`
   # can lead to an explosion of terms that actually make debugging
   # harder. So we check that at least one of the two operations
   # return none() (i.e. actual is a subtype or they are disjoint).
   defp has_simple_difference?(actual, expected) do
-    composite_types = intersection(actual, @composite_types)
+    composite_types = opt_intersection(actual, @composite_types)
     subtype?(composite_types, expected) or disjoint?(composite_types, expected)
   end
 
   defp ansi_red(doc) do
     if IO.ANSI.enabled?() do
       IA.concat(
-        ElixirTypes.Vendored.Elixir1_20.CompilerSupport.color(doc, IO.ANSI.red()),
-        ElixirTypes.Vendored.Elixir1_20.CompilerSupport.color(IA.empty(), IO.ANSI.reset())
+        ElixirTypes.Vendored.CompilerSupport.color(doc, IO.ANSI.red()),
+        ElixirTypes.Vendored.CompilerSupport.color(IA.empty(), IO.ANSI.reset())
       )
     else
       IA.concat(["-", doc, "-"])
@@ -2470,7 +2675,7 @@ defmodule ElixirTypes.Vendored.Elixir1_20.Module.Types.Apply do
 
   defp args_docs_to_quoted_string(docs) do
     doc =
-      ElixirTypes.Vendored.Elixir1_20.CompilerSupport.fold(docs, fn doc, acc ->
+      ElixirTypes.Vendored.CompilerSupport.fold(docs, fn doc, acc ->
         IA.glue(IA.concat(doc, ","), acc)
       end)
 

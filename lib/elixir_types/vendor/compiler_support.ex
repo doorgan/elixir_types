@@ -1,16 +1,16 @@
 # credo:disable-for-next-line Credo.Check.Readability.ModuleNames
-defmodule ElixirTypes.Vendored.Elixir1_20.CompilerSupport do
+defmodule ElixirTypes.Vendored.CompilerSupport do
   @moduledoc """
   What the vendored expander and type checker need from outside themselves.
 
-  They are the ones of Elixir 1.20 on every Elixir version, and they run
+  They are the same on every Elixir version, and they run
   outside a compilation. This module answers what they ask of a compilation,
   and it has the functions that older Elixir versions do not have.
   """
 
   @spec new_env(module(), String.t()) :: Macro.Env.t()
   def new_env(module, file) do
-    %{:elixir_types_1_20_env.new() | module: module, file: file}
+    %{:elixir_types_env.new() | module: module, file: file}
   end
 
   @doc """
@@ -22,19 +22,19 @@ defmodule ElixirTypes.Vendored.Elixir1_20.CompilerSupport do
   """
   @spec expand_def_clause(tuple(), Macro.Env.t()) :: tuple()
   def expand_def_clause(clause, %Macro.Env{} = env) do
-    :elixir_types_1_20_clauses.def(clause, :elixir_types_1_20_env.env_to_ex(env), env)
+    :elixir_types_clauses.def(clause, :elixir_types_env.env_to_ex(env), env)
   end
 
   @numbered [:case, :cond, :receive, :try, :for, :with, :fn]
 
   @doc """
-  Give an expanded clause the form the Elixir 1.20 expander gives it.
+  Give an expanded clause the form the vendored expander gives it.
 
-  Since Elixir 1.20 the expander numbers the `case`, `cond`, `receive`,
-  `try`, `for`, `with` and `fn` expressions and the `_` variables of a
-  clause with the counter that numbers its variables. The checker reads
-  these numbers. A module that an older Elixir compiled has clauses without
-  them, also when a newer Elixir runs the checker.
+  The expander numbers the `case`, `cond`, `receive`, `try`, `for`, `with`
+  and `fn` expressions, the `_` variables and the matches of a clause with
+  the counter that numbers its variables. A match gets its number after its
+  two sides. The checker reads these numbers. A module that an older Elixir
+  compiled has clauses without some of them.
   """
   @spec upgrade_clause(tuple()) :: tuple()
   def upgrade_clause({meta, args, guards, body}) do
@@ -48,25 +48,37 @@ defmodule ElixirTypes.Vendored.Elixir1_20.CompilerSupport do
       end)
 
     {[args, guards, body], _next} =
-      Macro.prewalk([args, guards, body], last + 1, fn
-        {name, meta, args}, next
-        when is_list(meta) and
-               ((name in @numbered and is_list(args)) or (name == :_ and is_atom(args))) ->
-          if Keyword.has_key?(meta, :version),
-            do: {{name, meta, args}, next},
-            else: {{name, [{:version, next} | meta], args}, next + 1}
+      Macro.traverse(
+        [args, guards, body],
+        last + 1,
+        fn
+          {name, meta, args}, next
+          when is_list(meta) and
+                 ((name in @numbered and is_list(args)) or (name == :_ and is_atom(args))) ->
+            number({name, meta, args}, next)
 
-        node, next ->
-          {node, next}
-      end)
+          node, next ->
+            {node, next}
+        end,
+        fn
+          {:=, meta, [_left, _right]} = node, next when is_list(meta) -> number(node, next)
+          node, next -> {node, next}
+        end
+      )
 
     {meta, args, guards, body}
+  end
+
+  defp number({name, meta, args}, next) do
+    if Keyword.has_key?(meta, :version),
+      do: {{name, meta, args}, next},
+      else: {{name, [{:version, next} | meta], args}, next + 1}
   end
 
   @spec expand(Macro.t(), Macro.Env.t()) :: {Macro.t(), Macro.Env.t()}
   def expand(ast, %Macro.Env{} = env) do
     {expanded, _state, expanded_env} =
-      :elixir_types_1_20_expand.expand(ast, :elixir_types_1_20_env.env_to_ex(env), env)
+      :elixir_types_expand.expand(ast, :elixir_types_env.env_to_ex(env), env)
 
     {expanded, expanded_env}
   end
@@ -239,12 +251,12 @@ defmodule ElixirTypes.Vendored.Elixir1_20.CompilerSupport do
         :ok
 
       observed ->
-        descr = ElixirTypes.Vendored.Elixir1_20.Module.Types.Descr
+        descr = ElixirTypes.Vendored.Module.Types.Descr
 
         observed =
           Enum.reduce(vars, observed, fn {version, var}, observed ->
             Map.update(observed, version, var, fn previous ->
-              %{var | type: descr.union(previous.type, var.type)}
+              %{var | type: descr.opt_union(previous.type, var.type)}
             end)
           end)
 

@@ -2,10 +2,10 @@
 %% SPDX-FileCopyrightText: 2021 The Elixir Team
 %% SPDX-FileCopyrightText: 2012 Plataformatec
 %%
-%% Modified for ElixirTypes from Elixir v1.20.0. NOTICE lists the changes.
+%% Modified for ElixirTypes. NOTICE lists the Elixir revision and the changes.
 
--module(elixir_types_1_20_env).
--include("elixir_types_1_20.hrl").
+-module(elixir_types_env).
+-include("elixir_types.hrl").
 -export([
   new/0, to_caller/1, merge_vars/2, with_vars/2, reset_vars/1, env_to_ex/1,
   reset_unused_vars/1, check_unused_vars/2, merge_and_check_unused_vars/3, calculate_span/2,
@@ -22,9 +22,9 @@ new() ->
     function => nil,                                  %% the current function
     context => nil,                                   %% can be match, guard or nil
     aliases => [],                                    %% a list of aliases by new -> old names
-    requires => elixir_types_1_20_dispatch:default_requires(),   %% a set with modules required
-    functions => elixir_types_1_20_dispatch:default_functions(), %% a list with functions imported from module
-    macros => elixir_types_1_20_dispatch:default_macros(),       %% a list with macros imported from module
+    requires => elixir_types_dispatch:default_requires(),   %% a set with modules required
+    functions => elixir_types_dispatch:default_functions(), %% a list with functions imported from module
+    macros => elixir_types_dispatch:default_macros(),       %% a list with macros imported from module
     macro_aliases => [],                              %% keep aliases defined inside a macro
     context_modules => [],                            %% modules defined in the current context
     versioned_vars => #{},                            %% a map of vars with their latest versions
@@ -100,7 +100,7 @@ reset_unused_vars(#elixir_ex{} = S) ->
   S#elixir_ex{unused=#{}}.
 
 check_unused_vars(#elixir_ex{unused=Unused}, E) ->
-  ['Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(calculate_span(Meta, Name), E, ?MODULE, {unused_var, Name, Overridden}) ||
+  ['Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(calculate_span(Meta, Name), E, ?MODULE, {unused_var, Name, Overridden}) ||
     {{{Name, _Kind}, _Count}, {Meta, Overridden}} <- maps:to_list(Unused), is_unused_var(Name)],
   E.
 
@@ -134,7 +134,7 @@ merge_and_check_unused_vars(Current, Unused, ClauseUnused, E) ->
       case is_unused_var(Name) of
         true ->
           Warn = {unused_var, Name, Overridden},
-          'Elixir.ElixirTypes.Vendored.Elixir1_20.CompilerSupport':file_warn(Meta, E, ?MODULE, Warn);
+          'Elixir.ElixirTypes.Vendored.CompilerSupport':file_warn(Meta, E, ?MODULE, Warn);
 
         false ->
           ok

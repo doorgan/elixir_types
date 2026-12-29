@@ -4,7 +4,7 @@
       name: "default",
       files: %{
         included: ["lib/", "test/"],
-        excluded: [~r"/lib/elixir_types/vendor/elixir_1_20/module/"]
+        excluded: [~r"/lib/elixir_types/vendor/module/"]
       },
       checks: [
         {Credo.Check.Refactor.CyclomaticComplexity, max_complexity: 10},
