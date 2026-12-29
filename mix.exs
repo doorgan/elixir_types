@@ -2,7 +2,7 @@ defmodule ElixirTypes.MixProject do
   use Mix.Project
 
   @repo_url "https://github.com/doorgan/elixir_types"
-  @version "0.1.0"
+  @version "0.1.1"
 
   def project do
     [
