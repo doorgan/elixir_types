@@ -102,3 +102,15 @@ defmodule ElixirTypes.Fixtures.Generated do
     def unquote(name)(arg), do: {arg, unquote(value)}
   end
 end
+
+defmodule ElixirTypes.Fixtures.Cycle do
+  @moduledoc false
+
+  def even?(0), do: true
+  def even?(n), do: odd?(n - 1)
+
+  def odd?(0), do: false
+  def odd?(n), do: even?(n - 1)
+
+  def parity(n), do: if(even?(n), do: :even, else: :odd)
+end

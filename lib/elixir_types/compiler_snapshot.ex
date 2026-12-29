@@ -33,6 +33,17 @@ defmodule ElixirTypes.CompilerSnapshot do
   end
 
   @doc """
+  Infer one definition and the local functions it calls.
+
+  The result is `:cycle` when the definition depends on functions that call
+  each other, which `infer_module/6` infers in the order of the compiler.
+  """
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def infer_function(module, file, attrs, find_def, find_sig, env, cache, fun_arity) do
+    Types.infer_function(module, file, attrs, find_def, find_sig, env, cache, fun_arity)
+  end
+
+  @doc """
   Check one clause of a definition and keep the context after its body.
 
   `local_sigs` are the local signatures from `infer_module/6`. The return

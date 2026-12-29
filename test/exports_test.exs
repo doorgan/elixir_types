@@ -1,7 +1,7 @@
 defmodule ElixirTypes.ExportsTest do
   use ExUnit.Case, async: true
 
-  alias ElixirTypes.{Cache, Exports}
+  alias ElixirTypes.{Cache, Exports, Fixtures, Inference}
 
   setup do
     cache = Cache.new()
@@ -12,6 +12,21 @@ defmodule ElixirTypes.ExportsTest do
   test "returns signatures for Elixir modules", %{table: table} do
     assert {:ok, :elixir, nil, {:infer, _domain, [_ | _]}} =
              Exports.fetch_export(table, Enum, :count, 1, true)
+  end
+
+  for module <- [Fixtures.Cursor, Fixtures.Struct, Fixtures.Outer, Fixtures.Cycle] do
+    test "returns the signatures of the module inference for #{inspect(module)}", %{table: table} do
+      module = unquote(module)
+      {:ok, map, md5} = Inference.debug_info(module, [])
+      {signatures, _local_sigs} = Inference.infer_module(map, md5, [])
+
+      assert map_size(signatures) > 0
+
+      for {{function, arity}, signature} <- signatures do
+        assert {:ok, :elixir, nil, ^signature} =
+                 Exports.fetch_export(table, module, function, arity, true)
+      end
+    end
   end
 
   test "returns exports without signatures for Erlang modules", %{table: table} do
@@ -27,6 +42,7 @@ defmodule ElixirTypes.ExportsTest do
     Cache.forget(cache, URI)
 
     assert [] = :ets.lookup(table, URI)
+    assert [] = :ets.match(table, {{URI, :_, :_}, :_})
 
     assert {:ok, :elixir, nil, _signature} =
              Exports.fetch_export(table, URI, :parse, 1, true)

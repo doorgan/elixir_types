@@ -34,6 +34,7 @@ defmodule ElixirTypes.Vendored.Module.Types do
 
   # These functions are not inferred because they are added/managed by the compiler
   @no_infer [behaviour_info: 1]
+  @cycle_key {__MODULE__, :cycle}
 
   @doc false
   def infer(module, file, attrs, defs, used_private, env, cache) do
@@ -934,8 +935,55 @@ defmodule ElixirTypes.Vendored.Module.Types do
     end
   end
 
+  # `infer_function/8` infers one definition and the local functions it
+  # calls. `find_def` returns a definition, and `find_sig` returns the local
+  # signature that an earlier call inferred for it.
+  #
+  # Functions that call each other get signatures that depend on the one
+  # `infer/7` reaches first. The result is `:cycle` when the inference meets
+  # such functions, and the caller infers the whole module.
+  @doc false
+  def infer_function(module, file, attrs, find_def, find_sig, env, cache, fun_arity) do
+    {infer_signatures?, finder, stack} =
+      query_setup(module, file, attrs, find_def, find_sig, env, cache)
+
+    outer_cycle = Process.delete(@cycle_key)
+    context = stored_local_sig(context(), fun_arity, find_sig)
+    result = local_handler([], fun_arity, stack, context, finder)
+    cycle = Process.delete(@cycle_key)
+    if outer_cycle, do: Process.put(@cycle_key, outer_cycle)
+
+    case result do
+      _ when cycle ->
+        :cycle
+
+      false ->
+        {:ok, :none, %{}}
+
+      {kind, inferred, context} ->
+        if infer_signatures? and kind == :def and fun_arity not in @no_infer do
+          {:ok, group_clauses_by_return(inferred), context.local_sigs}
+        else
+          {:ok, :none, context.local_sigs}
+        end
+    end
+  end
+
+  defp stored_local_sig(%{local_sigs: local_sigs} = context, fun_arity, find_sig) do
+    with false <- is_map_key(local_sigs, fun_arity),
+         {_kind, _inferred, _mapping} = local_sig <- find_sig.(fun_arity) do
+      %{context | local_sigs: Map.put(local_sigs, fun_arity, local_sig)}
+    else
+      _ -> context
+    end
+  end
+
+  defp query_setup(module, file, attrs, defs, env, cache) do
+    query_setup(module, file, attrs, &:lists.keyfind(&1, 1, defs), fn _ -> nil end, env, cache)
+  end
+
   # The finder and stack of infer/7.
-  defp query_setup(module, file, attrs, defs, env, {_, cache}) do
+  defp query_setup(module, file, attrs, find_def, find_sig, env, {_, cache}) do
     alias ElixirTypes.Vendored.CompilerSupport
 
     infer_signatures? =
@@ -946,7 +994,7 @@ defmodule ElixirTypes.Vendored.Module.Types do
 
     finder =
       fn fun_arity ->
-        case :lists.keyfind(fun_arity, 1, defs) do
+        case find_def.(fun_arity) do
           {_, kind, _, _} = def ->
             default_domain(infer_mode(kind, infer_signatures?), def, fun_arity, impl)
 
@@ -956,6 +1004,17 @@ defmodule ElixirTypes.Vendored.Module.Types do
       end
 
     handler = fn meta, fun_arity, stack, context ->
+      context = stored_local_sig(context, fun_arity, find_sig)
+
+      # A call to a function in progress that is not the caller itself
+      case context.local_sigs do
+        %{^fun_arity => kind} when is_atom(kind) and stack.function != fun_arity ->
+          Process.put(@cycle_key, true)
+
+        _ ->
+          :ok
+      end
+
       CompilerSupport.unobserved(fn ->
         case local_handler(meta, fun_arity, stack, context, finder) do
           false ->

@@ -19,12 +19,8 @@ defmodule ElixirTypes.Inference do
     with {^module, binary, _filename} <- :code.get_object_code(module),
          {:ok, {^module, md5}} <- :beam_lib.md5(binary) do
       Cache.fetch(Keyword.get(options, :cache), {:debug_info, module}, md5, fn ->
-        with {:ok, {^module, [debug_info: {:debug_info_v1, backend, data}]}} <-
-               :beam_lib.chunks(binary, [:debug_info]),
-             {:ok, map} <- backend.debug_info(:elixir_v1, module, data, []) do
+        with {:ok, map} <- stored_debug_info(module, binary) do
           {:ok, %{map | definitions: Enum.map(map.definitions, &upgrade_definition/1)}, md5}
-        else
-          _ -> {:error, :no_debug_info}
         end
       end)
     else
@@ -32,7 +28,26 @@ defmodule ElixirTypes.Inference do
     end
   end
 
-  defp upgrade_definition({fun_arity, kind, meta, clauses}),
+  @doc """
+  Return the debug info in the BEAM of a module, with the definitions as the
+  compiler stored them.
+  """
+  @spec stored_debug_info(module(), binary()) :: {:ok, map()} | {:error, :no_debug_info}
+  def stored_debug_info(module, binary) do
+    with {:ok, {^module, [debug_info: {:debug_info_v1, backend, data}]}} <-
+           :beam_lib.chunks(binary, [:debug_info]),
+         {:ok, map} <- backend.debug_info(:elixir_v1, module, data, []) do
+      {:ok, map}
+    else
+      _ -> {:error, :no_debug_info}
+    end
+  end
+
+  @doc """
+  Return a stored definition with the metadata that the checker reads.
+  """
+  @spec upgrade_definition(tuple()) :: tuple()
+  def upgrade_definition({fun_arity, kind, meta, clauses}),
     do: {fun_arity, kind, meta, Enum.map(clauses, &CompilerSupport.upgrade_clause/1)}
 
   @doc """
@@ -59,6 +74,28 @@ defmodule ElixirTypes.Inference do
       map.definitions,
       env(map),
       {nil, signatures}
+    )
+  end
+
+  @doc """
+  Infer one function of a module and the local functions it calls, with the
+  signatures of other modules kept in `signatures`.
+
+  `find_def` returns a definition of the module, and `find_sig` returns the
+  local signature of a definition from an earlier call.
+  """
+  @spec infer_function(map(), fun(), fun(), :ets.tid(), {atom(), arity()}) ::
+          {:ok, term(), map()} | :cycle
+  def infer_function(map, find_def, find_sig, signatures, fun_arity) do
+    CompilerSnapshot.infer_function(
+      map.module,
+      map.file,
+      map.attributes,
+      find_def,
+      find_sig,
+      env(map),
+      {nil, signatures},
+      fun_arity
     )
   end
 
