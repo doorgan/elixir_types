@@ -51,6 +51,19 @@ defmodule ElixirTypes.Exports do
     end
   end
 
+  @spec warm(:ets.tid(), [module()]) :: :ok
+  def warm(table, modules) do
+    keep_debug_info(fn ->
+      for module <- modules,
+          :ets.lookup(table, module) != [] or cache_module(table, module),
+          [{function, arity}] <- :ets.match(table, {{module, :"$1"}, :_, :pending}) do
+        export(table, module, function, arity)
+      end
+    end)
+
+    :ok
+  end
+
   defp export(table, module, function, arity) do
     case :ets.lookup(table, module) do
       [] ->

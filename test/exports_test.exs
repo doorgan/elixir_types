@@ -43,6 +43,17 @@ defmodule ElixirTypes.ExportsTest do
     assert results == List.duplicate({:ok, :elixir, nil, signature}, 8)
   end
 
+  test "warm infers the signatures of the public functions", %{table: table} do
+    {:ok, map, md5} = Inference.debug_info(Fixtures.Cycle, [])
+    {signatures, _local_sigs} = Inference.infer_module(map, md5, [])
+
+    assert :ok = Exports.warm(table, [Fixtures.Cycle, :lists, ElixirTypes.Missing])
+
+    for {function_arity, signature} <- signatures do
+      assert [{_key, nil, ^signature}] = :ets.lookup(table, {Fixtures.Cycle, function_arity})
+    end
+  end
+
   test "returns exports without signatures for Erlang modules", %{table: table} do
     assert {:ok, :erlang, nil, :none} = Exports.fetch_export(table, :lists, :map, 2, true)
   end

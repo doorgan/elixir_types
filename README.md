@@ -146,6 +146,10 @@ ElixirTypes.type_at(source, 4, 5, file: path, cache: cache)
 The cache is owned by the calling process. When a module is recompiled, call
 `ElixirTypes.Cache.forget/2` so its signatures are read again.
 
+The first query on a module infers the signatures of the functions it calls.
+To do that work ahead of the query, for example when a file is opened, call
+`ElixirTypes.Cache.warm/2` with the modules of the file.
+
 ### Low-level API
 
 If you need the data structures of the type checker itself,

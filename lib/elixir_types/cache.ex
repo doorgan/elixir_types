@@ -81,6 +81,24 @@ defmodule ElixirTypes.Cache do
   @spec forget(t(), module()) :: true
   def forget(%__MODULE__{signatures: signatures}, module), do: Exports.forget(signatures, module)
 
+  @doc """
+  Infers the signatures of the public functions of `modules`, and of the
+  functions that they call in other modules.
+
+  Call it ahead of the first query on a module, for example when a file is
+  opened, so the query finds the signatures in the cache:
+
+      iex> cache = ElixirTypes.Cache.new()
+      iex> ElixirTypes.Cache.warm(cache, [URI])
+      :ok
+      iex> {:ok, _found} = ElixirTypes.type_at("uri = URI.parse(\\"/\\")\\nuri\\n", 2, 1, cache: cache)
+      iex> ElixirTypes.Cache.delete(cache)
+      true
+
+  """
+  @spec warm(t(), [module()]) :: :ok
+  def warm(%__MODULE__{signatures: signatures}, modules), do: Exports.warm(signatures, modules)
+
   @doc false
   @spec fetch(t() | nil, term(), binary(), (-> result)) :: result when result: term()
   def fetch(nil, _key, _md5, fun), do: fun.()
