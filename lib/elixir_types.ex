@@ -22,7 +22,7 @@ defmodule ElixirTypes do
   * `:sources` - the sources to try, in order. Defaults to
     `[:builtin, :chunk, :debug_info]`.
 
-  It also accepts the `:cache` and `:resolver` options of `type_at/4`.
+  It also accepts the `:cache` option of `type_at/4`.
   """
   @spec signature(module(), atom(), arity(), keyword()) ::
           {:ok, Signature.t()} | {:error, Signature.error()}
@@ -50,10 +50,7 @@ defmodule ElixirTypes do
 
   * `:file` - the file name of the source. Defaults to `"nofile"`.
   * `:cache` - an `ElixirTypes.Cache` that keeps the inference of compiled
-    modules between queries.
-  * `:resolver` - an `ElixirTypes.Resolver` that supplies remote signatures.
-    Defaults to a fresh `ElixirTypes.Resolver.Code` that is deleted after
-    the call.
+    modules and the signatures of the modules they call between queries.
   """
   @spec type_at(String.t() | Macro.t(), pos_integer(), pos_integer(), keyword()) ::
           {:ok, TypeAt.t()} | {:error, TypeAt.error()}

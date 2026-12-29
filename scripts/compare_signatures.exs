@@ -15,8 +15,7 @@ apps = [:bunt, :credo, :earmark_parser, :ex_doc, :file_system, :jason, :makeup, 
 
 options = [
   sources: [:debug_info],
-  cache: ElixirTypes.Cache.new(),
-  resolver: ElixirTypes.Resolver.Code.new()
+  cache: ElixirTypes.Cache.new()
 ]
 
 print = fn clauses, to_string ->

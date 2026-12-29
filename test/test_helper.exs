@@ -2,7 +2,7 @@
 # and debug info has columns since Elixir 1.16.
 exclude =
   cond do
-    match?({:ok, _chunk}, ElixirTypes.Resolver.Code.checker_chunk(Enum)) -> []
+    match?({:ok, _chunk}, ElixirTypes.Exports.checker_chunk(Enum)) -> []
     Version.match?(System.version(), ">= 1.16.0") -> [:stored_signatures]
     true -> [:stored_signatures, :compiled_columns]
   end

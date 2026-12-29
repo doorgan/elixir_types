@@ -135,18 +135,16 @@ You can also compare types with `ElixirTypes.Type.subtype?/2` and
 
 By default every call parses the source and infers the modules it depends on
 from scratch. If you make many calls, like an editor does, create a cache
-and a resolver and pass them along:
+and pass it along:
 
 ```elixir
 cache = ElixirTypes.Cache.new()
-resolver = ElixirTypes.Resolver.Code.new()
 
-ElixirTypes.type_at(source, 4, 5, file: path, cache: cache, resolver: resolver)
+ElixirTypes.type_at(source, 4, 5, file: path, cache: cache)
 ```
 
-Both are ETS tables owned by the calling process. When a module is
-recompiled, call `ElixirTypes.Resolver.Code.forget/2` so its signatures are
-read again.
+The cache is owned by the calling process. When a module is recompiled, call
+`ElixirTypes.Cache.forget/2` so its signatures are read again.
 
 ### Low-level API
 

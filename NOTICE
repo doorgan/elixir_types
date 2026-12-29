@@ -59,7 +59,7 @@ Elixir in these ways:
 CompilerSupport.keyword?/1 is Inspect.List.keyword?/1 of Elixir v1.20.0,
 from lib/elixir/lib/inspect.ex.
 
-The functions of lib/elixir_types/resolver/code.ex that read the exports and
+The functions of lib/elixir_types/exports.ex that read the exports and
 signatures of a module are derived from lib/elixir/lib/module/parallel_checker.ex
 of Elixir v1.20.0. They write to a table that the caller owns, and they infer
 the signatures of a module that has no checker chunk of the vendored version.

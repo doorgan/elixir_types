@@ -4,45 +4,33 @@
 #
 # Parts are derived from Module.ParallelChecker of Elixir v1.20.0.
 
-defmodule ElixirTypes.Resolver.Code do
-  @moduledoc """
-  Resolves exports from the modules on the code path.
+defmodule ElixirTypes.Exports do
+  @moduledoc false
 
-  Signatures come from the `ExCk` chunk when its checker version matches the
-  vendored snapshot. A module compiled by another Elixir version has no such
-  chunk, and its signatures are inferred from its debug info. Erlang modules
-  resolve to their exports without a signature.
-
-  The state is an ETS table owned by the caller. Call `forget/2` for a
-  module that was compiled again, and `delete/1` when the table is no longer
-  needed.
-  """
-
-  @behaviour ElixirTypes.Resolver
+  # Gives the checker the exports and signatures of the modules on the code
+  # path, as Module.ParallelChecker does during a compilation.
+  #
+  # Signatures come from the `ExCk` chunk when its checker version is the
+  # vendored one. A module compiled by another Elixir version has no such
+  # chunk, and its signatures are inferred from its debug info. Erlang
+  # modules resolve to their exports without a signature.
+  #
+  # The table is the signatures table of an `ElixirTypes.Cache`.
 
   alias ElixirTypes.CompilerSnapshot
   alias ElixirTypes.Inference
   alias ElixirTypes.Vendored.CompilerSupport
 
-  @spec new() :: ElixirTypes.Resolver.t()
-  def new do
-    {__MODULE__, :ets.new(__MODULE__, [:set, :public, read_concurrency: true])}
-  end
-
-  @spec delete(ElixirTypes.Resolver.t()) :: true
-  def delete({__MODULE__, table}), do: :ets.delete(table)
-
-  @doc """
-  Forget what the resolver knows about `module`, for a module that was
-  compiled again or removed.
-  """
-  @spec forget(ElixirTypes.Resolver.t(), module()) :: true
-  def forget({__MODULE__, table}, module) do
+  @spec forget(:ets.tid(), module()) :: true
+  def forget(table, module) do
     :ets.match_delete(table, {{module, :_}, :_, :_})
     :ets.delete(table, module)
   end
 
-  @impl true
+  @spec fetch_export(:ets.tid(), module(), atom(), arity(), boolean()) ::
+          {:ok, :elixir | :erlang | :protocol, binary() | nil, term()}
+          | :badmodule
+          | {:badfunction, :elixir | :erlang | :protocol}
   def fetch_export(table, module, function, arity, _force?) do
     case :ets.lookup(table, module) do
       [] ->
@@ -61,7 +49,7 @@ defmodule ElixirTypes.Resolver.Code do
   end
 
   @doc """
-  Return the decoded `ExCk` chunk of `module` when it matches the snapshot.
+  Return the decoded `ExCk` chunk of `module` when it has the vendored checker version.
   """
   @spec checker_chunk(module()) :: {:ok, map()} | :error
   def checker_chunk(module) do
@@ -109,14 +97,14 @@ defmodule ElixirTypes.Resolver.Code do
     end
   end
 
-  # A module without a chunk of the snapshot's version was compiled by
+  # A module without a chunk of the vendored version was compiled by
   # another Elixir version. The module is in the table before the inference
   # runs, so a module that calls it back resolves to its exports.
   defp cache_inferred(table, module) do
-    with {:ok, map, md5} <- Inference.debug_info(module, []) do
+    with {:ok, map, _md5} <- Inference.debug_info(module, []) do
       {signatures, _local_sigs} =
         CompilerSupport.unobserved(fn ->
-          Inference.infer_module(map, md5, resolver: {__MODULE__, table})
+          Inference.infer_module(map, table)
         end)
 
       Enum.each(signatures, fn {function_arity, signature} ->

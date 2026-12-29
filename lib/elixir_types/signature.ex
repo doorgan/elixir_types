@@ -14,7 +14,7 @@ defmodule ElixirTypes.Signature do
   * `:debug_info` - the type core inferred it from the module debug info.
   """
 
-  alias ElixirTypes.{CompilerSnapshot, Inference, Resolver, Type}
+  alias ElixirTypes.{CompilerSnapshot, Exports, Inference, Type}
 
   @enforce_keys [:module, :function, :arity, :kind, :domain, :clauses, :source]
   defstruct @enforce_keys
@@ -60,7 +60,7 @@ defmodule ElixirTypes.Signature do
   end
 
   defp fetch_from(:chunk, module, function, arity, _options) do
-    case Resolver.Code.checker_chunk(module) do
+    case Exports.checker_chunk(module) do
       {:ok, contents} -> chunk_signature(contents, function, arity)
       :error -> {:error, :module_not_found}
     end

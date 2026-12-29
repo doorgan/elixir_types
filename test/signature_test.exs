@@ -4,13 +4,6 @@ defmodule ElixirTypes.SignatureTest do
   alias ElixirTypes.{Signature, Type}
   alias ElixirTypes.Vendored.CompilerSupport
 
-  defmodule NoExports do
-    @behaviour ElixirTypes.Resolver
-
-    @impl true
-    def fetch_export(_state, _module, _function, _arity, _force?), do: :badmodule
-  end
-
   defp clauses(%Signature{clauses: clauses}) do
     for {arguments, return} <- clauses do
       {Enum.map(arguments, &Type.to_string/1), Type.to_string(return)}
@@ -37,7 +30,7 @@ defmodule ElixirTypes.SignatureTest do
 
   @tag :stored_signatures
   test "infers from debug info the signatures the compiler stored" do
-    {:ok, chunk} = ElixirTypes.Resolver.Code.checker_chunk(Enum)
+    {:ok, chunk} = ElixirTypes.Exports.checker_chunk(Enum)
 
     for {{function, arity}, %{sig: {_, _, _}}} <- chunk.exports do
       {:ok, stored} = ElixirTypes.signature(Enum, function, arity, sources: [:chunk])
@@ -63,21 +56,6 @@ defmodule ElixirTypes.SignatureTest do
 
     assert {:->, [], [[{:_, wildcard_meta, Kernel}], :ok]} = clause
     assert [case_meta[:version], wildcard_meta[:version]] == [1, 2]
-  end
-
-  test "asks the resolver for remote signatures" do
-    {:ok, resolved} = ElixirTypes.signature(Path, :join, 1, sources: [:debug_info])
-
-    {:ok, unresolved} =
-      ElixirTypes.signature(Path, :join, 1,
-        sources: [:debug_info],
-        resolver: {NoExports, nil}
-      )
-
-    assert {["non_empty_list(binary() or empty_list() or non_empty_list(term(), term()))"],
-            "binary()"} in clauses(resolved)
-
-    assert [{["non_empty_list(term(), term())"], "dynamic()"}] = clauses(unresolved)
   end
 
   test "returns an error when no source has a signature" do

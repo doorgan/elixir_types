@@ -5,7 +5,7 @@ defmodule ElixirTypes.Inference do
   # debug info. The compiler runs the same passes over the same definitions,
   # and its warnings were already reported when the module was compiled.
 
-  alias ElixirTypes.{Cache, CompilerSnapshot, Resolver}
+  alias ElixirTypes.{Cache, CompilerSnapshot}
   alias ElixirTypes.Vendored.CompilerSupport
 
   @type error :: :module_not_found | :no_debug_info
@@ -42,17 +42,24 @@ defmodule ElixirTypes.Inference do
   @spec infer_module(map(), binary(), keyword()) :: {map(), map()}
   def infer_module(map, md5, options) do
     Cache.fetch(Keyword.get(options, :cache), {:inference, map.module}, md5, fn ->
-      with_resolver(options, fn resolver ->
-        CompilerSnapshot.infer_module(
-          map.module,
-          map.file,
-          map.attributes,
-          map.definitions,
-          env(map),
-          {nil, Resolver.to_cache(resolver)}
-        )
-      end)
+      with_signatures(options, &infer_module(map, &1))
     end)
+  end
+
+  @doc """
+  Infer the module with the signatures of other modules kept in `signatures`,
+  the signatures table of a cache.
+  """
+  @spec infer_module(map(), :ets.tid()) :: {map(), map()}
+  def infer_module(map, signatures) do
+    CompilerSnapshot.infer_module(
+      map.module,
+      map.file,
+      map.attributes,
+      map.definitions,
+      env(map),
+      {nil, signatures}
+    )
   end
 
   @doc """
@@ -67,14 +74,14 @@ defmodule ElixirTypes.Inference do
           term()
         when fun: (map(), map() -> term())
   def infer_clause(map, local_sigs, fun_arity, index, options, fun) do
-    with_resolver(options, fn resolver ->
+    with_signatures(options, fn signatures ->
       case CompilerSnapshot.infer_clause(
              map.module,
              map.file,
              map.attributes,
              map.definitions,
              env(map),
-             {nil, Resolver.to_cache(resolver)},
+             {nil, signatures},
              fun_arity,
              index,
              local_sigs
@@ -88,21 +95,19 @@ defmodule ElixirTypes.Inference do
     end)
   end
 
-  @doc false
-  @spec with_resolver(keyword(), (ElixirTypes.Resolver.t() -> result)) :: result
-        when result: term()
-  def with_resolver(options, fun) do
-    case Keyword.fetch(options, :resolver) do
-      {:ok, resolver} ->
-        fun.(resolver)
+  # A call without a cache keeps the signatures of other modules until it ends.
+  defp with_signatures(options, fun) do
+    case Keyword.fetch(options, :cache) do
+      {:ok, %Cache{signatures: signatures}} ->
+        fun.(signatures)
 
       :error ->
-        resolver = Resolver.Code.new()
+        cache = Cache.new()
 
         try do
-          fun.(resolver)
+          fun.(cache.signatures)
         after
-          Resolver.Code.delete(resolver)
+          Cache.delete(cache)
         end
     end
   end

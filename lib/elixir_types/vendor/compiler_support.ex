@@ -84,8 +84,8 @@ defmodule ElixirTypes.Vendored.CompilerSupport do
   end
 
   @spec fetch_export(term(), module(), atom(), non_neg_integer(), boolean()) :: term()
-  def fetch_export({ElixirTypes.Resolver, resolver, state}, module, function, arity, force?) do
-    resolver.fetch_export(state, module, function, arity, force?)
+  def fetch_export(signatures, module, function, arity, force?) do
+    ElixirTypes.Exports.fetch_export(signatures, module, function, arity, force?)
   end
 
   ## Answers to the expander and the checker
