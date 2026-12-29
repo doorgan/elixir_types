@@ -27,6 +27,7 @@ defmodule ElixirTypes.Exports do
   @unsettled {__MODULE__, :unsettled}
   @rounds {__MODULE__, :rounds}
   @changed {__MODULE__, :changed}
+  @debug_info {__MODULE__, :debug_info}
 
   # A signature that changes in every round stops here
   @max_rounds 10
@@ -43,10 +44,18 @@ defmodule ElixirTypes.Exports do
           | :badmodule
           | {:badfunction, :elixir | :erlang | :protocol}
   def fetch_export(table, module, function, arity, _force?) do
+    if Process.get(@debug_info) do
+      export(table, module, function, arity)
+    else
+      keep_debug_info(fn -> export(table, module, function, arity) end)
+    end
+  end
+
+  defp export(table, module, function, arity) do
     case :ets.lookup(table, module) do
       [] ->
         cache_module(table, module)
-        fetch_export(table, module, function, arity, false)
+        export(table, module, function, arity)
 
       [{_module, :not_found}] ->
         :badmodule
@@ -89,9 +98,8 @@ defmodule ElixirTypes.Exports do
       :error ->
         if :erlang.module_loaded(module) do
           {mode, exports} = info_exports(module)
-          cache_info(table, module, exports, info_deprecated(module))
-          if mode != :erlang, do: cache_definitions(table, module)
-          :ets.insert(table, {module, mode})
+          pending = if mode == :erlang, do: [], else: pending(module) || []
+          cache_info(table, module, mode, exports, info_deprecated(module), pending)
         else
           cache_object_code(table, module)
         end
@@ -101,31 +109,81 @@ defmodule ElixirTypes.Exports do
   defp cache_object_code(table, module) do
     with {^module, binary, _filename} <- :code.get_object_code(module),
          {:ok, {^module, [exports: exports]}} <- :beam_lib.chunks(binary, [:exports]) do
-      cache_info(table, module, exports, %{})
-      mode = if cache_definitions(table, module) == :ok, do: :elixir, else: :erlang
-      :ets.insert(table, {module, mode})
+      pending = pending(module)
+      mode = if pending, do: :elixir, else: :erlang
+      cache_info(table, module, mode, exports, %{}, pending || [])
     else
       _ -> :ets.insert(table, {module, :not_found})
     end
   end
 
   # A module without a chunk of the vendored version was compiled by
-  # another Elixir version. Its definitions are kept, and the signature of
-  # a function is inferred from them the first time the checker asks for it.
-  defp cache_definitions(table, module) do
-    with {^module, binary, _filename} <- :code.get_object_code(module),
-         {:ok, map} <- Inference.stored_debug_info(module, binary) do
-      stored =
-        for {function_arity, _kind, _meta, _clauses} = definition <- map.definitions,
-            do: {{module, :stored, function_arity}, definition}
+  # another Elixir version. The signature of a function is inferred from
+  # the definitions in its debug info the first time the checker asks for it.
+  defp pending(module) do
+    case debug_info(module) do
+      %{kinds: kinds} -> for {function_arity, :def} <- kinds, do: function_arity
+      _ -> nil
+    end
+  end
 
-      :ets.insert(table, [{{module, :info}, map.file, map.attributes} | stored])
+  @doc """
+  Run `fun` and keep the debug info of the modules it infers until it ends.
+  """
+  @spec keep_debug_info((-> result)) :: result when result: term()
+  def keep_debug_info(fun) do
+    if Process.get(@debug_info) do
+      fun.()
+    else
+      Process.put(@debug_info, :ets.new(__MODULE__, [:set, :private]))
 
-      for {function_arity, :def, _meta, _clauses} <- map.definitions do
-        :ets.update_element(table, {module, function_arity}, {3, :pending})
+      try do
+        fun.()
+      after
+        :ets.delete(Process.delete(@debug_info))
       end
+    end
+  end
 
-      :ok
+  defp debug_info(module) do
+    kept = Process.get(@debug_info)
+
+    case :ets.lookup(kept, module) do
+      [{_module, map}] ->
+        map
+
+      [] ->
+        with {^module, binary, _filename} <- :code.get_object_code(module),
+             {:ok, map} <- Inference.stored_debug_info(module, binary) do
+          definitions =
+            for definition <- map.definitions, do: {{module, elem(definition, 0)}, definition}
+
+          kinds =
+            for {function_arity, kind, _meta, _clauses} <- map.definitions,
+                do: {function_arity, kind}
+
+          map = %{module: module, file: map.file, attributes: map.attributes, kinds: kinds}
+          :ets.insert(kept, [{module, map} | definitions])
+          map
+        end
+    end
+  end
+
+  # A definition gets the metadata that the checker reads when it is first used.
+  defp definition(module, function_arity) do
+    kept = Process.get(@debug_info)
+
+    case :ets.lookup(kept, {module, function_arity}) do
+      [{_key, definition, :upgraded}] ->
+        definition
+
+      [{key, stored}] ->
+        definition = Inference.upgrade_definition(stored)
+        :ets.insert(kept, {key, definition, :upgraded})
+        definition
+
+      [] ->
+        false
     end
   end
 
@@ -153,8 +211,7 @@ defmodule ElixirTypes.Exports do
         signature
 
       true ->
-        [{_key, file, attributes}] = :ets.lookup(table, {module, :info})
-        map = %{module: module, file: file, attributes: attributes}
+        map = debug_info(module)
         infer(table, map, function_arity, inferring, @max_rounds)
     end
   end
@@ -206,7 +263,7 @@ defmodule ElixirTypes.Exports do
 
     with :cycle <- infer_function(table, map, function_arity) do
       Process.put(@inferring, [module | inferring])
-      infer_module(table, map)
+      infer_module(table, map, function_arity)
     end
   after
     Process.put(@inferring, inferring)
@@ -251,7 +308,7 @@ defmodule ElixirTypes.Exports do
   defp meet(in_progress), do: Process.put(@met, in_progress ++ Process.get(@met, []))
 
   defp infer_function(table, %{module: module} = map, function_arity) do
-    find_def = fn function_arity -> definition(table, module, function_arity) end
+    find_def = fn function_arity -> definition(module, function_arity) end
 
     find_sig = fn function_arity -> lookup(table, {module, :sig, function_arity}, nil) end
 
@@ -266,37 +323,30 @@ defmodule ElixirTypes.Exports do
   end
 
   # Functions that call each other need the order of the module inference.
-  defp infer_module(table, %{module: module} = map) do
-    definitions =
-      for [function_arity] <- :ets.match(table, {{module, :stored, :"$1"}, :_}),
-          do: definition(table, module, function_arity)
+  # It ends at the function when no other module read a signature of this
+  # module on the way.
+  defp infer_module(table, %{module: module} = map, function_arity) do
+    find_def = fn function_arity -> definition(module, function_arity) end
+    find_sig = fn function_arity -> lookup(table, {module, :sig, function_arity}, nil) end
+    halt? = fn -> not Enum.any?(Process.get(@met), &match?({^module, _}, &1)) end
+
+    {public, private} =
+      map.kinds |> Enum.sort() |> Enum.split_with(fn {_, kind} -> kind in [:def, :defmacro] end)
+
+    roots = for {function_arity, _kind} <- public ++ Enum.reverse(private), do: function_arity
 
     {signatures, local_sigs} =
       CompilerSupport.unobserved(fn ->
-        Inference.infer_module(Map.put(map, :definitions, definitions), table)
+        Inference.infer_until(map, roots, find_def, find_sig, table, function_arity, halt?)
       end)
 
     pending =
       for [function_arity] <- :ets.match(table, {{module, :"$1"}, :_, :pending}),
-          into: %{},
+          is_map_key(local_sigs, function_arity),
+          into: %{function_arity => Map.get(signatures, function_arity, :none)},
           do: {function_arity, Map.get(signatures, function_arity, :none)}
 
     {pending, local_sigs}
-  end
-
-  # A definition gets the metadata that the checker reads when it is first used.
-  defp definition(table, module, function_arity) do
-    case :ets.lookup(table, {module, :def, function_arity}) do
-      [{_key, definition}] ->
-        definition
-
-      [] ->
-        with {_, _, _, _} = stored <- lookup(table, {module, :stored, function_arity}, false) do
-          definition = Inference.upgrade_definition(stored)
-          :ets.insert(table, {{module, :def, function_arity}, definition})
-          definition
-        end
-    end
   end
 
   defp lookup(table, key, default) do
@@ -320,10 +370,17 @@ defmodule ElixirTypes.Exports do
     Map.get(contents, :mode, :elixir)
   end
 
-  defp cache_info(table, module, exports, deprecated) do
-    Enum.each(exports, fn function_arity ->
-      :ets.insert(table, {{module, function_arity}, Map.get(deprecated, function_arity), :none})
-    end)
+  # One insert, so another process reads the rows of a module in their final form
+  defp cache_info(table, module, mode, exports, deprecated, pending) do
+    pending = MapSet.new(pending)
+
+    rows =
+      for function_arity <- exports do
+        signature = if function_arity in pending, do: :pending, else: :none
+        {{module, function_arity}, Map.get(deprecated, function_arity), signature}
+      end
+
+    :ets.insert(table, [{module, mode} | rows])
   end
 
   defp info_exports(module) do

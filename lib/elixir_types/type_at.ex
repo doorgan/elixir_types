@@ -116,10 +116,9 @@ defmodule ElixirTypes.TypeAt do
   defp from_compiled_module(module, line, column, options) do
     with {:ok, map, md5} <- Inference.debug_info(module, options),
          {:ok, fun_arity, index, symbol} <- find_compiled(map, line, column) do
-      {_signatures, local_sigs} = Inference.infer_module(map, md5, options)
       location = %{fun_arity: fun_arity, index: index}
 
-      case infer(map, local_sigs, location, symbol, :beam, options) do
+      case infer(map, {map, md5}, location, symbol, :beam, options) do
         {:ok, result} -> {:done, result}
         error -> error
       end
@@ -151,8 +150,8 @@ defmodule ElixirTypes.TypeAt do
     {_meta, args, guards, body} = Enum.at(clauses, location.index)
 
     with {:ok, symbol} <- find([args, guards, body], line, column) do
-      {map, local_sigs} = definitions(location, clauses, options)
-      infer(map, local_sigs, location, symbol, :source, options)
+      {map, compiled} = definitions(location, clauses, options)
+      infer(map, compiled, location, symbol, :source, options)
     end
   end
 
@@ -167,8 +166,7 @@ defmodule ElixirTypes.TypeAt do
          true <-
            {meta[:line], meta[:column]} == Source.head_position(Enum.at(location.forms, index)),
          {:ok, symbol} <- find([args, guards, body], line, column) do
-      {_signatures, local_sigs} = Inference.infer_module(map, md5, options)
-      infer(map, local_sigs, location, symbol, :beam, options)
+      infer(map, {map, md5}, location, symbol, :beam, options)
     else
       _ -> error
     end
@@ -182,12 +180,10 @@ defmodule ElixirTypes.TypeAt do
 
     case Inference.debug_info(module, options) do
       {:ok, map, md5} ->
-        {_signatures, local_sigs} = Inference.infer_module(map, md5, options)
-
         definitions =
           List.keystore(map.definitions, fun_arity, 0, {fun_arity, kind, meta, clauses})
 
-        {%{map | definitions: definitions}, local_sigs}
+        {%{map | definitions: definitions}, {map, md5}}
 
       {:error, _reason} ->
         map = %{
@@ -197,14 +193,14 @@ defmodule ElixirTypes.TypeAt do
           definitions: [{fun_arity, kind, meta, clauses}]
         }
 
-        {map, %{}}
+        {map, nil}
     end
   end
 
-  defp infer(map, local_sigs, location, symbol, source, options) do
+  defp infer(map, compiled, location, symbol, source, options) do
     %{fun_arity: fun_arity, index: index} = location
 
-    Inference.infer_clause(map, local_sigs, fun_arity, index, options, fn stack, context ->
+    Inference.infer_clause(map, compiled, fun_arity, index, options, fn stack, context ->
       with {:ok, descr} <- symbol_type(symbol, stack, context) do
         {:ok, build(symbol, map.module, descr, source)}
       end

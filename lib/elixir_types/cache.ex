@@ -96,4 +96,11 @@ defmodule ElixirTypes.Cache do
         result
     end
   end
+
+  @doc false
+  @spec put(t() | nil, term(), binary(), term()) :: true
+  def put(nil, _key, _md5, _result), do: true
+
+  def put(%__MODULE__{table: table}, key, md5, result),
+    do: :ets.insert(table, {key, md5, result})
 end

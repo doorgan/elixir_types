@@ -29,6 +29,20 @@ defmodule ElixirTypes.ExportsTest do
     end
   end
 
+  test "returns the same signature to processes that share a cache", %{table: table} do
+    {:ok, map, md5} = Inference.debug_info(Fixtures.Cycle, [])
+    {%{{:parity, 1} => signature}, _local_sigs} = Inference.infer_module(map, md5, [])
+
+    results =
+      1..8
+      |> Task.async_stream(fn _ ->
+        Exports.fetch_export(table, Fixtures.Cycle, :parity, 1, true)
+      end)
+      |> Enum.map(fn {:ok, result} -> result end)
+
+    assert results == List.duplicate({:ok, :elixir, nil, signature}, 8)
+  end
+
   test "returns exports without signatures for Erlang modules", %{table: table} do
     assert {:ok, :erlang, nil, :none} = Exports.fetch_export(table, :lists, :map, 2, true)
   end

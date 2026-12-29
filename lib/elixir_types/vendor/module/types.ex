@@ -879,12 +879,14 @@ defmodule ElixirTypes.Vendored.Module.Types do
 
   # `infer_clause/9` checks one clause the way `infer_local_handler/7` does.
   # It observes the scopes the clause leaves, but not the local functions
-  # it infers on the way.
+  # it infers on the way. The last element says if it met local functions
+  # that call each other, whose signatures need `infer_module/6`.
   @doc false
   def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
     alias ElixirTypes.Vendored.CompilerSupport
 
     {infer_signatures?, _finder, stack} = query_setup(module, file, attrs, defs, env, cache)
+    outer_cycle = Process.delete(@cycle_key)
     {_, kind, meta, _clauses} = def = :lists.keyfind(fun_arity, 1, defs)
 
     case default_domain(infer_mode(kind, infer_signatures?), def, fun_arity, impl_for(attrs, env)) do
@@ -930,7 +932,9 @@ defmodule ElixirTypes.Vendored.Module.Types do
                 body_context
               end)
 
-            {:ok, stack, body_context, observed}
+            cycle? = Process.delete(@cycle_key) == true
+            if outer_cycle, do: Process.put(@cycle_key, outer_cycle)
+            {:ok, stack, body_context, observed, cycle?}
         end
     end
   end
@@ -967,6 +971,41 @@ defmodule ElixirTypes.Vendored.Module.Types do
           {:ok, :none, context.local_sigs}
         end
     end
+  end
+
+  # `infer_until/10` infers the definitions of `roots`, which has the order
+  # of `infer/7`, until `fun_arity` has a signature and `halt?` returns true.
+  @doc false
+  def infer_until(module, file, attrs, roots, find_def, find_sig, env, cache, fun_arity, halt?) do
+    {infer_signatures?, finder, stack} =
+      query_setup(module, file, attrs, find_def, find_sig, env, cache)
+
+    outer_cycle = Process.delete(@cycle_key)
+
+    %{local_sigs: local_sigs} =
+      Enum.reduce_while(roots, context(), fn root, context ->
+        context = stored_local_sig(context, root, find_sig)
+        {_kind, _inferred, context} = local_handler([], root, stack, context, finder)
+
+        case context.local_sigs do
+          %{^fun_arity => {_kind, _inferred, _mapping}} ->
+            if halt?.(), do: {:halt, context}, else: {:cont, context}
+
+          _ ->
+            {:cont, context}
+        end
+      end)
+
+    Process.delete(@cycle_key)
+    if outer_cycle, do: Process.put(@cycle_key, outer_cycle)
+
+    signatures =
+      for {fun_arity, {:def, inferred, _mapping}} <- local_sigs,
+          infer_signatures? and fun_arity not in @no_infer,
+          into: %{},
+          do: {fun_arity, group_clauses_by_return(inferred)}
+
+    {signatures, local_sigs}
   end
 
   defp stored_local_sig(%{local_sigs: local_sigs} = context, fun_arity, find_sig) do

@@ -44,11 +44,31 @@ defmodule ElixirTypes.CompilerSnapshot do
   end
 
   @doc """
+  Infer the definitions of `roots` in the order of the compiler until
+  `fun_arity` has a signature and `halt?` returns true.
+  """
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def infer_until(module, file, attrs, roots, find_def, find_sig, env, cache, fun_arity, halt?) do
+    Types.infer_until(
+      module,
+      file,
+      attrs,
+      roots,
+      find_def,
+      find_sig,
+      env,
+      cache,
+      fun_arity,
+      halt?
+    )
+  end
+
+  @doc """
   Check one clause of a definition and keep the context after its body.
 
-  `local_sigs` are the local signatures from `infer_module/6`. The return
+  `local_sigs` are the local signatures that are already known. The return
   value contains the stack, the context, and the variables of the scopes
-  the clause leaves, keyed by version.
+  the clause leaves, keyed by version, and if local functions call each other.
   """
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
   def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
