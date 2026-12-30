@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/doorgan/elixir_types/compare/v0.2.0...v0.3.0) (2026-12-30)
+
+
+### Features
+
+* add a cache source for signatures and the atoms, keyword keys and union of types ([2399773](https://github.com/doorgan/elixir_types/commit/23997735f89aef539880b99d6e08d03a420e3e76))
+
 ## [0.2.0](https://github.com/doorgan/elixir_types/compare/v0.1.1...v0.2.0) (2026-12-29)
 
 
