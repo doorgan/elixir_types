@@ -23,10 +23,9 @@ defmodule ElixirTypes.Cache do
 
   * the parsed sources, by file name. A source with new contents is parsed
     again.
-  * the debug info and the inferred signatures of compiled modules. A module
-    with a new BEAM file is inferred again.
-  * the signatures of the functions that the checked code calls in other
-    modules. Call `forget/2` when one of those modules is compiled again.
+  * the debug info and the inferred signatures of compiled modules, and the
+    signatures of the functions that the checked code calls in other
+    modules. Call `forget/2` when a module is compiled again.
 
   The cache is owned by the process that creates it, and other processes can
   use it.
@@ -79,7 +78,11 @@ defmodule ElixirTypes.Cache do
 
   """
   @spec forget(t(), module()) :: true
-  def forget(%__MODULE__{signatures: signatures}, module), do: Exports.forget(signatures, module)
+  def forget(%__MODULE__{table: table, signatures: signatures}, module) do
+    :ets.match_delete(table, {{:_, module}, :_})
+    :ets.match_delete(table, {{:_, module, :_}, :_})
+    Exports.forget(signatures, module)
+  end
 
   @doc """
   Infers the signatures of the public functions of `modules`, and of the
@@ -102,25 +105,34 @@ defmodule ElixirTypes.Cache do
   def warm(%__MODULE__{signatures: signatures}, modules), do: Exports.warm(signatures, modules)
 
   @doc false
-  @spec fetch(t() | nil, term(), binary(), (-> result)) :: result when result: term()
-  def fetch(nil, _key, _md5, fun), do: fun.()
+  @spec get(t() | nil, term()) :: term()
+  def get(nil, _key), do: nil
 
-  def fetch(%__MODULE__{table: table}, key, md5, fun) do
+  def get(%__MODULE__{table: table}, key) do
     case :ets.lookup(table, key) do
-      [{^key, ^md5, result}] ->
+      [{^key, result}] -> result
+      [] -> nil
+    end
+  end
+
+  @doc false
+  @spec fetch(t() | nil, term(), (-> result)) :: result when result: term()
+  def fetch(nil, _key, fun), do: fun.()
+
+  def fetch(%__MODULE__{table: table}, key, fun) do
+    case :ets.lookup(table, key) do
+      [{^key, result}] ->
         result
 
-      _ ->
+      [] ->
         result = fun.()
-        :ets.insert(table, {key, md5, result})
+        :ets.insert(table, {key, result})
         result
     end
   end
 
   @doc false
-  @spec put(t() | nil, term(), binary(), term()) :: true
-  def put(nil, _key, _md5, _result), do: true
-
-  def put(%__MODULE__{table: table}, key, md5, result),
-    do: :ets.insert(table, {key, md5, result})
+  @spec put(t() | nil, term(), term()) :: true
+  def put(nil, _key, _result), do: true
+  def put(%__MODULE__{table: table}, key, result), do: :ets.insert(table, {key, result})
 end

@@ -28,9 +28,17 @@ defmodule ElixirTypes.Source do
   @spec parse(String.t() | Macro.t(), String.t(), keyword()) ::
           {:ok, Macro.t()} | {:error, :syntax_error}
   def parse(source, file, options) when is_binary(source) do
-    Cache.fetch(Keyword.get(options, :cache), {:source, file}, :erlang.md5(source), fn ->
-      parse(source, file)
-    end)
+    cache = Keyword.get(options, :cache)
+
+    case Cache.get(cache, {:source, file}) do
+      {^source, result} ->
+        result
+
+      _other ->
+        result = parse(source, file)
+        Cache.put(cache, {:source, file}, {source, result})
+        result
+    end
   end
 
   def parse(ast, _file, _options), do: {:ok, ast}
@@ -177,8 +185,14 @@ defmodule ElixirTypes.Source do
   defp forms({:__block__, _meta, forms}), do: forms
   defp forms(form), do: [form]
 
+  # The line is after a form when the next form starts before the line.
+  # Such a form only defines the context, and its line is `nil`.
   defp locate_forms(forms, line, context) do
-    Enum.reduce_while(forms, context, fn form, context ->
+    forms
+    |> Enum.zip(Enum.drop(forms, 1) ++ [nil])
+    |> Enum.reduce_while(context, fn {form, next}, context ->
+      line = if starts_before?(next, line), do: nil, else: line
+
       case locate_form(form, line, context) do
         {:found, _location} = found -> {:halt, found}
         {:in_module, _module} = in_module -> {:halt, in_module}
@@ -187,10 +201,28 @@ defmodule ElixirTypes.Source do
     end)
   end
 
+  defp starts_before?({_, meta, _}, line) when is_list(meta) and is_integer(line),
+    do: is_integer(meta[:line]) and meta[:line] < line
+
+  defp starts_before?(_form, _line), do: false
+
+  defp starts_by?({_, meta, _}, line),
+    do: is_integer(line) and is_integer(meta[:line]) and meta[:line] <= line
+
+  # The whole module is traversed for its last line only when the line is in
+  # none of its forms
+  defp locate_in_module(form, line, inner, context) do
+    case locate_forms(inner.body, line, inner) do
+      {:found, _location} = found -> found
+      {:in_module, _module} = in_module -> in_module
+      inner -> if contains?(form, line), do: {:in_module, inner}, else: context
+    end
+  end
+
   defp locate_form({:defmodule, meta, [alias, [{:do, body} | _]]} = form, line, context) do
     {module, context} = define_module(alias, meta, context)
 
-    if contains?(form, line) do
+    if starts_by?(form, line) do
       inner = %{
         module: module,
         env: %{context.env | module: module},
@@ -199,11 +231,7 @@ defmodule ElixirTypes.Source do
         body: forms(body)
       }
 
-      case locate_forms(forms(body), line, inner) do
-        {:found, _location} = found -> found
-        {:in_module, _module} = in_module -> in_module
-        inner -> {:in_module, inner}
-      end
+      locate_in_module(form, line, inner, context)
     else
       context
     end
@@ -222,7 +250,7 @@ defmodule ElixirTypes.Source do
         {[[{:do, body} | _]], _} -> {options, body}
       end
 
-    if body != nil and contains?(form, line) do
+    if body != nil and starts_by?(form, line) do
       protocol = expand_alias(protocol, context)
 
       for = implemented_type(options, context)
@@ -236,11 +264,7 @@ defmodule ElixirTypes.Source do
         body: forms(body)
       }
 
-      case locate_forms(forms(body), line, inner) do
-        {:found, _location} = found -> found
-        {:in_module, _module} = in_module -> in_module
-        inner -> {:in_module, inner}
-      end
+      locate_in_module(form, line, inner, context)
     else
       context
     end
@@ -547,17 +571,15 @@ defmodule ElixirTypes.Source do
     _ -> :error
   end
 
-  defp contains?({_, meta, _} = form, line) when is_list(meta) do
-    {first, last} = lines(form)
-    first != nil and line >= first and line <= last
+  defp contains?({_, meta, _} = form, line) when is_list(meta) and is_integer(line) do
+    first = meta[:line]
+    first != nil and line >= first and line <= max_line(form, first)
   end
 
   defp contains?(_form, _line), do: false
 
   # Without token metadata a form ends at its last line with code, which
   # leaves out its `end` line. No symbol is on that line.
-  defp lines({_, meta, _} = form), do: {meta[:line], max_line(form, meta[:line])}
-
   defp max_line(ast, line) do
     {_ast, line} =
       Macro.prewalk(ast, line, fn

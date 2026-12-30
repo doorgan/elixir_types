@@ -17,8 +17,8 @@ defmodule ElixirTypes.ExportsTest do
   for module <- [Fixtures.Cursor, Fixtures.Struct, Fixtures.Outer, Fixtures.Cycle] do
     test "returns the signatures of the module inference for #{inspect(module)}", %{table: table} do
       module = unquote(module)
-      {:ok, map, md5} = Inference.debug_info(module, [])
-      {signatures, _local_sigs} = Inference.infer_module(map, md5, [])
+      {:ok, map} = Inference.compiled(module, [])
+      {signatures, _local_sigs} = Inference.infer_module(map, [])
 
       assert map_size(signatures) > 0
 
@@ -30,8 +30,8 @@ defmodule ElixirTypes.ExportsTest do
   end
 
   test "returns the same signature to processes that share a cache", %{table: table} do
-    {:ok, map, md5} = Inference.debug_info(Fixtures.Cycle, [])
-    {%{{:parity, 1} => signature}, _local_sigs} = Inference.infer_module(map, md5, [])
+    {:ok, map} = Inference.compiled(Fixtures.Cycle, [])
+    {%{{:parity, 1} => signature}, _local_sigs} = Inference.infer_module(map, [])
 
     results =
       1..8
@@ -44,8 +44,8 @@ defmodule ElixirTypes.ExportsTest do
   end
 
   test "warm infers the signatures of the public functions", %{table: table} do
-    {:ok, map, md5} = Inference.debug_info(Fixtures.Cycle, [])
-    {signatures, _local_sigs} = Inference.infer_module(map, md5, [])
+    {:ok, map} = Inference.compiled(Fixtures.Cycle, [])
+    {signatures, _local_sigs} = Inference.infer_module(map, [])
 
     assert :ok = Exports.warm(table, [Fixtures.Cycle, :lists, ElixirTypes.Missing])
 

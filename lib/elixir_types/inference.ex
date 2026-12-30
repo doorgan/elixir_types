@@ -11,22 +11,71 @@ defmodule ElixirTypes.Inference do
   @type error :: :module_not_found | :no_debug_info
 
   @doc """
-  Return the definitions a module stores in its debug info and the MD5 of
-  its BEAM.
+  Return the module, file and attributes that a module stores in its debug
+  info. Its definitions are read with `definition/3` and `definitions/2`.
+
+  A cache keeps them until `ElixirTypes.Cache.forget/2` is called for the
+  module.
   """
-  @spec debug_info(module(), keyword()) :: {:ok, map(), binary()} | {:error, error()}
-  def debug_info(module, options) do
+  @spec compiled(module(), keyword()) :: {:ok, map()} | {:error, error()}
+  def compiled(module, options) do
+    cache = Keyword.get(options, :cache)
+
+    with nil <- Cache.get(cache, {:compiled, module}),
+         {:ok, map} <- read(module) do
+      keep(cache, map)
+    end
+  end
+
+  defp read(module) do
     with {^module, binary, _filename} <- :code.get_object_code(module),
-         {:ok, {^module, md5}} <- :beam_lib.md5(binary) do
-      Cache.fetch(Keyword.get(options, :cache), {:debug_info, module}, md5, fn ->
-        with {:ok, map} <- stored_debug_info(module, binary) do
-          {:ok, %{map | definitions: Enum.map(map.definitions, &upgrade_definition/1)}, md5}
-        end
-      end)
+         {:ok, map} <- stored_debug_info(module, binary) do
+      {:ok, %{map | definitions: Enum.map(map.definitions, &upgrade_definition/1)}}
     else
+      {:error, :no_debug_info} -> {:error, :no_debug_info}
       _ -> {:error, :module_not_found}
     end
   end
+
+  defp keep(nil, map), do: {:ok, map}
+
+  # Each definition has its own row, so a query copies only the ones it reads
+  defp keep(%Cache{table: table} = cache, map) do
+    rows =
+      for definition <- map.definitions,
+          do: {{:definition, map.module, elem(definition, 0)}, definition}
+
+    :ets.insert(table, rows)
+
+    compiled = %{
+      module: map.module,
+      file: map.file,
+      attributes: map.attributes,
+      names: Enum.map(map.definitions, &elem(&1, 0))
+    }
+
+    Cache.put(cache, {:compiled, map.module}, {:ok, compiled})
+    {:ok, compiled}
+  end
+
+  @doc """
+  Return one definition of a module from `compiled/2`, or `false`.
+  """
+  @spec definition(map(), {atom(), arity()}, keyword()) :: tuple() | false
+  def definition(%{definitions: definitions}, fun_arity, _options),
+    do: List.keyfind(definitions, fun_arity, 0, false)
+
+  def definition(%{module: module}, fun_arity, options),
+    do: Cache.get(Keyword.get(options, :cache), {:definition, module, fun_arity}) || false
+
+  @doc """
+  Return every definition of a module from `compiled/2`.
+  """
+  @spec definitions(map(), keyword()) :: [tuple()]
+  def definitions(%{definitions: definitions}, _options), do: definitions
+
+  def definitions(%{names: names} = compiled, options),
+    do: Enum.map(names, &definition(compiled, &1, options))
 
   @doc """
   Return the debug info in the BEAM of a module, with the definitions as the
@@ -54,20 +103,42 @@ defmodule ElixirTypes.Inference do
   Return the signatures of the public functions and the local signatures of
   every definition, as the checker infers them for the whole module.
   """
-  @spec infer_module(map(), binary(), keyword()) :: {map(), map()}
-  def infer_module(map, md5, options) do
-    Cache.fetch(Keyword.get(options, :cache), {:inference, map.module}, md5, fn ->
-      with_signatures(options, fn signatures ->
-        CompilerSnapshot.infer_module(
-          map.module,
-          map.file,
-          map.attributes,
-          map.definitions,
-          env(map),
-          {nil, signatures}
-        )
-      end)
+  @spec infer_module(map(), keyword()) :: {map(), map()}
+  def infer_module(%{module: module} = compiled, options) do
+    cache = Keyword.get(options, :cache)
+
+    Cache.fetch(cache, {:inference, module}, fn ->
+      {signatures, _local_sigs} =
+        result =
+        with_signatures(options, fn signatures ->
+          CompilerSnapshot.infer_module(
+            module,
+            compiled.file,
+            compiled.attributes,
+            definitions(compiled, options),
+            env(compiled),
+            {nil, signatures}
+          )
+        end)
+
+      for {fun_arity, signature} <- signatures,
+          do: Cache.put(cache, {:signature, module, fun_arity}, signature)
+
+      result
     end)
+  end
+
+  @doc """
+  Return the signature that the module inference gives a public function.
+  """
+  @spec signature(map(), {atom(), arity()}, keyword()) :: {:ok, term()} | {:error, :no_signature}
+  def signature(%{module: module} = compiled, fun_arity, options) do
+    kept = Cache.get(Keyword.get(options, :cache), {:signature, module, fun_arity})
+
+    case kept || compiled |> infer_module(options) |> elem(0) |> Map.get(fun_arity) do
+      nil -> {:error, :no_signature}
+      signature -> {:ok, signature}
+    end
   end
 
   @doc """
@@ -114,17 +185,18 @@ defmodule ElixirTypes.Inference do
   end
 
   @doc """
-  Check one clause of `map.definitions` and run `fun` with the stack and the
-  context after its body. The context holds every variable of the clause,
-  including those of the scopes the clause leaves.
+  Check one clause of the definition `fun_arity` and run `fun` with the
+  stack and the context after its body. The context holds every variable of
+  the clause, including those of the scopes the clause leaves.
 
-  `compiled` is the debug info of the compiled module and the MD5 of its
-  BEAM, or `nil`. The local signatures of the definitions that the clause
-  calls are inferred from it.
+  `find_def` returns a definition of the module. `compiled` is the result of
+  `compiled/2` or `nil`. The local signatures of the definitions that the
+  clause calls are kept for a compiled module.
   """
   @spec infer_clause(
           map(),
-          {map(), binary()} | nil,
+          ({atom(), arity()} -> tuple() | false),
+          map() | nil,
           {atom(), arity()},
           non_neg_integer(),
           keyword(),
@@ -132,27 +204,26 @@ defmodule ElixirTypes.Inference do
         ) ::
           term()
         when fun: (map(), map() -> term())
-  def infer_clause(map, compiled, fun_arity, index, options, fun) do
-    with_signatures(options, fn signatures ->
-      known = known_local_sigs(compiled, options)
+  # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
+  def infer_clause(module, find_def, compiled, fun_arity, index, options, fun) do
+    cache = Keyword.get(options, :cache)
 
-      case clause(map, known, fun_arity, index, signatures) do
+    with_signatures(options, fn signatures ->
+      known = if compiled, do: Cache.get(cache, {:local_sigs, module.module}) || %{}, else: %{}
+
+      case clause(module, find_def, known, fun_arity, index, signatures) do
         # Local functions that call each other need the order of the module inference
         {:ok, _stack, _context, _observed, true} when compiled != nil ->
-          {compiled_map, md5} = compiled
-          {_signatures, local_sigs} = infer_module(compiled_map, md5, options)
-          keep_local_sigs(compiled, options, local_sigs)
+          {_signatures, local_sigs} = infer_module(compiled, options)
+          Cache.put(cache, {:local_sigs, module.module}, local_sigs)
 
           {:ok, stack, context, observed, _cycle?} =
-            clause(map, local_sigs, fun_arity, index, signatures)
+            clause(module, find_def, local_sigs, fun_arity, index, signatures)
 
           fun.(stack, %{context | vars: Map.merge(observed, context.vars)})
 
         {:ok, stack, context, observed, _cycle?} ->
-          inferred =
-            for {_, {_, _, _}} = local_sig <- context.local_sigs, into: known, do: local_sig
-
-          keep_local_sigs(compiled, options, inferred)
+          if compiled, do: keep_local_sigs(cache, module.module, known, context.local_sigs)
           fun.(stack, %{context | vars: Map.merge(observed, context.vars)})
 
         {:error, reason} ->
@@ -161,29 +232,24 @@ defmodule ElixirTypes.Inference do
     end)
   end
 
-  defp clause(map, local_sigs, fun_arity, index, signatures) do
+  defp keep_local_sigs(cache, module, known, local_sigs) do
+    inferred = for {_, {_, _, _}} = local_sig <- local_sigs, into: known, do: local_sig
+    if inferred != known, do: Cache.put(cache, {:local_sigs, module}, inferred)
+  end
+
+  defp clause(module, find_def, local_sigs, fun_arity, index, signatures) do
     CompilerSnapshot.infer_clause(
-      map.module,
-      map.file,
-      map.attributes,
-      map.definitions,
-      env(map),
+      module.module,
+      module.file,
+      module.attributes,
+      find_def,
+      env(module),
       {nil, signatures},
       fun_arity,
       index,
       local_sigs
     )
   end
-
-  defp known_local_sigs(nil, _options), do: %{}
-
-  defp known_local_sigs({map, md5}, options),
-    do: Cache.fetch(Keyword.get(options, :cache), {:local_sigs, map.module}, md5, fn -> %{} end)
-
-  defp keep_local_sigs(nil, _options, _local_sigs), do: :ok
-
-  defp keep_local_sigs({map, md5}, options, local_sigs),
-    do: Cache.put(Keyword.get(options, :cache), {:local_sigs, map.module}, md5, local_sigs)
 
   # A call without a cache keeps the signatures of other modules until it ends.
   defp with_signatures(options, fun) do

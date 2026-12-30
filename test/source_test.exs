@@ -63,7 +63,7 @@ defmodule ElixirTypes.SourceTest do
       for line <- lines,
           {:ok, location} <- [Source.locate(ast, line, @file_name)],
           {:ok, clauses} <- [Source.expand(location)] do
-        {:ok, map, _md5} = Inference.debug_info(location.module, [])
+        {:ok, map} = Inference.compiled(location.module, [])
         {_, _, _, compiled} = List.keyfind(map.definitions, location.fun_arity, 0)
 
         assert normalize(Enum.at(clauses, location.index)) ==

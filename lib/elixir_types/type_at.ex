@@ -58,19 +58,29 @@ defmodule ElixirTypes.TypeAt do
   @spec fetch(String.t() | Macro.t(), pos_integer(), pos_integer(), keyword()) ::
           {:ok, t()} | {:error, error()}
   def fetch(source, line, column, options) do
+    with {:ok, [found]} <- query(source, line, column, options), do: {:ok, found}
+  end
+
+  @doc false
+  @spec variables(String.t() | Macro.t(), pos_integer(), keyword()) ::
+          {:ok, [t()]} | {:error, error()}
+  def variables(source, line, options), do: query(source, line, :variables, options)
+
+  # The target is a column, or `:variables` for every variable of the clause
+  defp query(source, line, target, options) do
     file = Keyword.get(options, :file, "nofile")
 
     with {:ok, ast} <- Source.parse(source, file, options) do
-      case locate(ast, line, column, file, options) do
-        {:ok, location} -> from_definition(location, line, column, options)
+      case locate(ast, line, target, file, options) do
+        {:ok, location} -> from_definition(location, line, target, options)
         {:done, result} -> {:ok, result}
-        {:error, :not_found} -> from_blocks(ast, line, column, file, options)
+        {:error, :not_found} -> from_blocks(ast, line, target, file, options)
         error -> error
       end
     end
   end
 
-  defp from_definition(location, line, column, options) do
+  defp from_definition(location, line, target, options) do
     cond do
       location.kind in [:defmacro, :defmacrop] ->
         {:error, :no_types}
@@ -80,19 +90,19 @@ defmodule ElixirTypes.TypeAt do
 
       true ->
         case Source.expand(location) do
-          {:ok, clauses} -> from_source(location, clauses, line, column, options)
-          {:error, _reason} = error -> from_beam(location, line, column, options, error)
+          {:ok, clauses} -> from_source(location, clauses, line, target, options)
+          {:error, _reason} = error -> from_beam(location, line, target, options, error)
         end
     end
   end
 
   # Code outside a definition is checked as the body of a function
-  defp from_blocks(ast, line, column, file, options) do
+  defp from_blocks(ast, line, target, file, options) do
     ast
     |> Source.locate_blocks(line, file)
     |> Enum.find_value({:error, :not_found}, fn location ->
       with {:ok, clauses} <- Source.expand(location),
-           {:ok, result} <- from_source(location, clauses, line, column, options) do
+           {:ok, result} <- from_source(location, clauses, line, target, options) do
         {:ok, result}
       else
         _ -> nil
@@ -100,10 +110,10 @@ defmodule ElixirTypes.TypeAt do
     end)
   end
 
-  defp locate(ast, line, column, file, options) do
+  defp locate(ast, line, target, file, options) do
     case Source.locate(ast, line, file) do
       {:error, {:outside_definitions, module}} ->
-        from_compiled_module(module, line, column, options)
+        from_compiled_module(module, line, target, options)
 
       result ->
         result
@@ -113,12 +123,16 @@ defmodule ElixirTypes.TypeAt do
   # Definitions that module body code generates, for example in a `for`,
   # exist only in the compiled module, at the positions of the code that
   # generated them.
-  defp from_compiled_module(module, line, column, options) do
-    with {:ok, map, md5} <- Inference.debug_info(module, options),
-         {:ok, fun_arity, index, symbol} <- find_compiled(map, line, column) do
-      location = %{fun_arity: fun_arity, index: index}
+  defp from_compiled_module(_module, _line, :variables, _options), do: {:error, :not_found}
 
-      case infer(map, {map, md5}, location, symbol, :beam, options) do
+  defp from_compiled_module(module, line, column, options) do
+    with {:ok, compiled} <- Inference.compiled(module, options),
+         definitions = Inference.definitions(compiled, options),
+         {:ok, fun_arity, index, symbols} <- find_compiled(definitions, line, column) do
+      location = %{fun_arity: fun_arity, index: index}
+      check = {compiled, &Inference.definition(compiled, &1, options), compiled}
+
+      case infer(check, location, symbols, column, :beam, options) do
         {:ok, result} -> {:done, result}
         error -> error
       end
@@ -129,8 +143,8 @@ defmodule ElixirTypes.TypeAt do
 
   # The compiler stores clauses whose body is `super` for default arguments.
   # They repeat the positions of the clause that defines the function.
-  defp find_compiled(map, line, column) do
-    Enum.find_value(map.definitions, {:error, :not_found}, fn {fun_arity, _, _, clauses} ->
+  defp find_compiled(definitions, line, column) do
+    Enum.find_value(definitions, {:error, :not_found}, fn {fun_arity, _, _, clauses} ->
       clauses
       |> Enum.with_index()
       |> Enum.find_value(fn
@@ -139,71 +153,74 @@ defmodule ElixirTypes.TypeAt do
 
         {{_meta, args, guards, body}, index} ->
           case find([args, guards, body], line, column) do
-            {:ok, symbol} -> {:ok, fun_arity, index, symbol}
+            {:ok, symbols} -> {:ok, fun_arity, index, symbols}
             {:error, :not_found} -> nil
           end
       end)
     end)
   end
 
-  defp from_source(location, clauses, line, column, options) do
+  # The module's other definitions come from its compiled BEAM, when there
+  # is one. The definition at the position comes from the source.
+  defp from_source(location, clauses, line, target, options) do
+    %{module: module, kind: kind, fun_arity: fun_arity} = location
+    {meta, _args, _guards, _body} = hd(clauses)
     {_meta, args, guards, body} = Enum.at(clauses, location.index)
+    definition = {fun_arity, kind, meta, clauses}
 
-    with {:ok, symbol} <- find([args, guards, body], line, column) do
-      {map, compiled} = definitions(location, clauses, options)
-      infer(map, compiled, location, symbol, :source, options)
+    with {:ok, symbols} <- find([args, guards, body], line, target) do
+      check =
+        case Inference.compiled(module, options) do
+          {:ok, compiled} ->
+            find_def = fn
+              ^fun_arity -> definition
+              other -> Inference.definition(compiled, other, options)
+            end
+
+            {compiled, find_def, compiled}
+
+          {:error, _reason} ->
+            find_def = fn
+              ^fun_arity -> definition
+              _other -> false
+            end
+
+            {%{module: module, file: location.env.file, attributes: []}, find_def, nil}
+        end
+
+      infer(check, location, symbols, target, :source, options)
     end
   end
 
   # The compiled clause stands for the source clause when the function
   # starts at the same position in both.
-  defp from_beam(location, line, column, options, error) do
+  defp from_beam(location, line, target, options, error) do
     %{module: module, fun_arity: fun_arity, index: index} = location
 
-    with {:ok, map, md5} <- Inference.debug_info(module, options),
-         {_, _kind, _meta, clauses} <- List.keyfind(map.definitions, fun_arity, 0),
+    with {:ok, compiled} <- Inference.compiled(module, options),
+         {_, _kind, _meta, clauses} <- Inference.definition(compiled, fun_arity, options),
          {meta, args, guards, body} <- Enum.at(clauses, index),
          true <-
            {meta[:line], meta[:column]} == Source.head_position(Enum.at(location.forms, index)),
-         {:ok, symbol} <- find([args, guards, body], line, column) do
-      infer(map, {map, md5}, location, symbol, :beam, options)
+         {:ok, symbols} <- find([args, guards, body], line, target) do
+      check = {compiled, &Inference.definition(compiled, &1, options), compiled}
+      infer(check, location, symbols, target, :beam, options)
     else
       _ -> error
     end
   end
 
-  # The module's other definitions come from its compiled BEAM, when there
-  # is one. The definition at the position comes from the source.
-  defp definitions(location, clauses, options) do
-    %{module: module, kind: kind, fun_arity: fun_arity} = location
-    {meta, _args, _guards, _body} = hd(clauses)
-
-    case Inference.debug_info(module, options) do
-      {:ok, map, md5} ->
-        definitions =
-          List.keystore(map.definitions, fun_arity, 0, {fun_arity, kind, meta, clauses})
-
-        {%{map | definitions: definitions}, {map, md5}}
-
-      {:error, _reason} ->
-        map = %{
-          module: module,
-          file: location.env.file,
-          attributes: [],
-          definitions: [{fun_arity, kind, meta, clauses}]
-        }
-
-        {map, nil}
-    end
-  end
-
-  defp infer(map, compiled, location, symbol, source, options) do
+  defp infer({module, find_def, compiled}, location, symbols, target, source, options) do
     %{fun_arity: fun_arity, index: index} = location
 
-    Inference.infer_clause(map, compiled, fun_arity, index, options, fn stack, context ->
-      with {:ok, descr} <- symbol_type(symbol, stack, context) do
-        {:ok, build(symbol, map.module, descr, source)}
-      end
+    Inference.infer_clause(module, find_def, compiled, fun_arity, index, options, fn stack,
+                                                                                     context ->
+      found =
+        for symbol <- symbols,
+            {:ok, descr} <- [symbol_type(symbol, stack, context)],
+            do: build(symbol, module.module, descr, source)
+
+      if found == [] and target != :variables, do: {:error, :no_types}, else: {:ok, found}
     end)
   end
 
@@ -238,10 +255,50 @@ defmodule ElixirTypes.TypeAt do
     }
   end
 
+  defp find(ast, _line, :variables) do
+    symbols =
+      ast
+      |> variable_symbols()
+      |> Enum.uniq_by(fn {:variable, _name, version, node} -> {version, position(node)} end)
+      |> Enum.sort_by(fn {:variable, _name, _version, node} -> position(node) end)
+
+    {:ok, symbols}
+  end
+
   defp find(ast, line, column) do
     case symbol_at(ast, line, column) do
       nil -> {:error, :not_found}
-      symbol -> {:ok, symbol}
+      symbol -> {:ok, [symbol]}
+    end
+  end
+
+  defp variable_symbols(node) do
+    case symbol(node) do
+      {{:variable, _name, _version, variable} = symbol, _skip?} ->
+        if match?(
+             {line, column} when is_integer(line) and is_integer(column),
+             position(variable)
+           ),
+           do: [symbol],
+           else: []
+
+      {_call, true} ->
+        []
+
+      _other ->
+        case node do
+          {left, meta, right} when is_list(meta) ->
+            variable_symbols(left) ++ variable_symbols(right)
+
+          node when is_tuple(node) ->
+            node |> Tuple.to_list() |> variable_symbols()
+
+          node when is_list(node) ->
+            Enum.flat_map(node, &variable_symbols/1)
+
+          _leaf ->
+            []
+        end
     end
   end
 

@@ -71,8 +71,8 @@ defmodule ElixirTypes.CompilerSnapshot do
   the clause leaves, keyed by version, and if local functions call each other.
   """
   # credo:disable-for-next-line Credo.Check.Refactor.FunctionArity
-  def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
-    Types.infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs)
+  def infer_clause(module, file, attrs, find_def, env, cache, fun_arity, index, local_sigs) do
+    Types.infer_clause(module, file, attrs, find_def, env, cache, fun_arity, index, local_sigs)
   end
 
   @doc """

@@ -185,4 +185,39 @@ defmodule ElixirTypes do
       when is_integer(line) and line > 0 and is_integer(column) and column > 0 do
     TypeAt.fetch(source, line, column, options)
   end
+
+  @doc """
+  Returns the types of all the variables of the function at `line`.
+
+  The function is type checked once. The result has one
+  `ElixirTypes.TypeAt` for each place a variable is written in the clause at
+  `line`, in the order of the source:
+
+      iex> source = \"""
+      ...> defmodule Cart do
+      ...>   def total(items) do
+      ...>     count = length(items)
+      ...>     %{count: count, first: hd(items)}
+      ...>   end
+      ...> end
+      ...> \"""
+      iex> {:ok, variables} = ElixirTypes.variables_at(source, 3)
+      iex> for variable <- variables do
+      ...>   {variable.name, variable.line, variable.column, to_string(variable.type)}
+      ...> end
+      [
+        {:items, 2, 13, "dynamic(non_empty_list(term()))"},
+        {:count, 3, 5, "integer()"},
+        {:items, 3, 20, "dynamic(non_empty_list(term()))"},
+        {:count, 4, 14, "integer()"},
+        {:items, 4, 31, "dynamic(non_empty_list(term()))"}
+      ]
+
+  It takes the options of `type_at/4` and returns its errors.
+  """
+  @spec variables_at(String.t() | Macro.t(), pos_integer(), keyword()) ::
+          {:ok, [TypeAt.t()]} | {:error, TypeAt.error()}
+  def variables_at(source, line, options \\ []) when is_integer(line) and line > 0 do
+    TypeAt.variables(source, line, options)
+  end
 end

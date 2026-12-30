@@ -882,12 +882,14 @@ defmodule ElixirTypes.Vendored.Module.Types do
   # it infers on the way. The last element says if it met local functions
   # that call each other, whose signatures need `infer_module/6`.
   @doc false
-  def infer_clause(module, file, attrs, defs, env, cache, fun_arity, index, local_sigs) do
+  def infer_clause(module, file, attrs, find_def, env, cache, fun_arity, index, local_sigs) do
     alias ElixirTypes.Vendored.CompilerSupport
 
-    {infer_signatures?, _finder, stack} = query_setup(module, file, attrs, defs, env, cache)
+    {infer_signatures?, _finder, stack} =
+      query_setup(module, file, attrs, find_def, fn _ -> nil end, env, cache)
+
     outer_cycle = Process.delete(@cycle_key)
-    {_, kind, meta, _clauses} = def = :lists.keyfind(fun_arity, 1, defs)
+    {_, kind, meta, _clauses} = def = find_def.(fun_arity)
 
     case default_domain(infer_mode(kind, infer_signatures?), def, fun_arity, impl_for(attrs, env)) do
       {:traverse, _def, _expected} ->

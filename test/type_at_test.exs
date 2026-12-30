@@ -175,12 +175,36 @@ defmodule ElixirTypes.TypeAtTest do
     assert {:error, :syntax_error} = ElixirTypes.type_at("defmodule X do def f( end", 1, 20)
   end
 
-  test "reuses the parse and the module inference kept in a cache" do
+  test "returns every variable of a clause with the type of its position" do
+    for line_text <- ["doubled = count", "def pipeline", "def name(%URI", "%{struct | count"] do
+      line = Enum.find_index(String.split(@source, "\n"), &String.contains?(&1, line_text)) + 1
+
+      assert {:ok, [_ | _] = variables} =
+               ElixirTypes.variables_at(@source, line, file: @file_name)
+
+      for variable <- variables do
+        assert {:ok, variable} ==
+                 ElixirTypes.type_at(@source, variable.line, variable.column, file: @file_name)
+      end
+    end
+
+    macro = Enum.find_index(String.split(@source, "\n"), &String.contains?(&1, "defmacro twice"))
+    assert {:error, :no_types} = ElixirTypes.variables_at(@source, macro + 1, file: @file_name)
+    assert {:error, :not_found} = ElixirTypes.variables_at(@source, 1, file: @file_name)
+  end
+
+  test "keeps the module data in a cache until the module is forgotten" do
     %Cache{table: table} = cache = Cache.new()
+    module = ElixirTypes.Fixtures.Cursor
 
     first = at("doubled = count", "doubled", cache: cache)
-    assert :ets.info(table, :size) == 3
+    assert [_ | _] = :ets.lookup(table, {:compiled, module})
     assert at("doubled = count", "doubled", cache: cache) == first
+
+    Cache.forget(cache, module)
+
+    assert [] = :ets.lookup(table, {:compiled, module})
+    assert [] = :ets.match(table, {{:definition, module, :_}, :_})
 
     Cache.delete(cache)
   end

@@ -89,17 +89,10 @@ defmodule ElixirTypes.Signature do
   end
 
   defp fetch_from(:debug_info, module, function, arity, options) do
-    with {:ok, map, md5} <- Inference.debug_info(module, options) do
-      if List.keymember?(map.definitions, {function, arity}, 0) do
-        {signatures, _local_sigs} = Inference.infer_module(map, md5, options)
-
-        case Map.fetch(signatures, {function, arity}) do
-          {:ok, signature} -> {:ok, signature}
-          :error -> {:error, :no_signature}
-        end
-      else
-        {:error, :undefined_function}
-      end
+    with {:ok, compiled} <- Inference.compiled(module, options) do
+      if Inference.definition(compiled, {function, arity}, options),
+        do: Inference.signature(compiled, {function, arity}, options),
+        else: {:error, :undefined_function}
     end
   end
 
