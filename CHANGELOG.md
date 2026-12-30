@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.4.0](https://github.com/doorgan/elixir_types/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### Features
+
+* add map_fetch and return the variables of generated functions ([923f910](https://github.com/doorgan/elixir_types/commit/923f910003e59de7d814b034a5a99bb04a7a6a25))
+* add variables_at and keep module data in the cache until forget ([b15b322](https://github.com/doorgan/elixir_types/commit/b15b3225f0b9a7efac392ea7cad9ab4a0b78e5e7))
+
+
+### Bug Fixes
+
+* return only written variables for code outside a function ([1f3a515](https://github.com/doorgan/elixir_types/commit/1f3a515e19c9afe577a53d5a66ecc614db7260f3))
+
 ## [0.3.0](https://github.com/doorgan/elixir_types/compare/v0.2.0...v0.3.0) (2026-12-30)
 
 
