@@ -123,16 +123,14 @@ defmodule ElixirTypes.TypeAt do
   # Definitions that module body code generates, for example in a `for`,
   # exist only in the compiled module, at the positions of the code that
   # generated them.
-  defp from_compiled_module(_module, _line, :variables, _options), do: {:error, :not_found}
-
-  defp from_compiled_module(module, line, column, options) do
+  defp from_compiled_module(module, line, target, options) do
     with {:ok, compiled} <- Inference.compiled(module, options),
          definitions = Inference.definitions(compiled, options),
-         {:ok, fun_arity, index, symbols} <- find_compiled(definitions, line, column) do
+         {:ok, fun_arity, index, symbols} <- find_compiled(definitions, line, target) do
       location = %{fun_arity: fun_arity, index: index}
       check = {compiled, &Inference.definition(compiled, &1, options), compiled}
 
-      case infer(check, location, symbols, column, :beam, options) do
+      case infer(check, location, symbols, target, :beam, options) do
         {:ok, result} -> {:done, result}
         error -> error
       end
@@ -143,7 +141,7 @@ defmodule ElixirTypes.TypeAt do
 
   # The compiler stores clauses whose body is `super` for default arguments.
   # They repeat the positions of the clause that defines the function.
-  defp find_compiled(definitions, line, column) do
+  defp find_compiled(definitions, line, target) do
     Enum.find_value(definitions, {:error, :not_found}, fn {fun_arity, _, _, clauses} ->
       clauses
       |> Enum.with_index()
@@ -151,14 +149,33 @@ defmodule ElixirTypes.TypeAt do
         {{_meta, _args, [], {:super, _, _}}, _index} ->
           nil
 
-        {{_meta, args, guards, body}, index} ->
-          case find([args, guards, body], line, column) do
-            {:ok, symbols} -> {:ok, fun_arity, index, symbols}
-            {:error, :not_found} -> nil
+        {{meta, args, guards, body}, index} ->
+          ast = [args, guards, body]
+
+          with true <- target != :variables or covers_line?(meta, ast, line),
+               {:ok, symbols} <- find(ast, line, target) do
+            {:ok, fun_arity, index, symbols}
+          else
+            _ -> nil
           end
       end)
     end)
   end
+
+  # A clause covers the lines from its head to its last node
+  defp covers_line?(meta, ast, line) do
+    first = meta[:line]
+    is_integer(first) and line >= first and line <= last_line(ast, first)
+  end
+
+  defp last_line({left, meta, right}, last) when is_list(meta) do
+    last = if is_integer(meta[:line]), do: max(meta[:line], last), else: last
+    last_line(right, last_line(left, last))
+  end
+
+  defp last_line(node, last) when is_tuple(node), do: node |> Tuple.to_list() |> last_line(last)
+  defp last_line(node, last) when is_list(node), do: Enum.reduce(node, last, &last_line/2)
+  defp last_line(_node, last), do: last
 
   # The module's other definitions come from its compiled BEAM, when there
   # is one. The definition at the position comes from the source.

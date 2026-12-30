@@ -167,6 +167,30 @@ defmodule ElixirTypes.Type do
   defp quoted_maps(_type), do: []
 
   @doc """
+  Returns the type of the value that the atom `key` has in a map or struct.
+
+      iex> source = "user = %{name: \\"Ada\\", age: 36}\\nuser\\n"
+      iex> {:ok, found} = ElixirTypes.type_at(source, 2, 1)
+      iex> {:ok, type} = ElixirTypes.Type.map_fetch(found.type, :age)
+      iex> to_string(type)
+      "integer()"
+
+  A type that has no value for the key gives `:error`:
+
+      iex> {:ok, found} = ElixirTypes.type_at("count = 1\\ncount\\n", 2, 1)
+      iex> ElixirTypes.Type.map_fetch(found.type, :age)
+      :error
+
+  """
+  @spec map_fetch(t(), atom()) :: {:ok, t()} | :error
+  def map_fetch(%__MODULE__{descr: descr}, key) when is_atom(key) do
+    case CompilerSnapshot.descriptor_module().map_fetch_key(descr, key) do
+      {_optional?, value} -> {:ok, new(value)}
+      _no_value -> :error
+    end
+  end
+
+  @doc """
   Returns the atom keys of the keyword lists the type can be.
 
       iex> source = "options = [limit: 10, order: :asc]\\noptions\\n"

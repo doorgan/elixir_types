@@ -120,6 +120,11 @@ defmodule ElixirTypes.TypeAtTest do
     test "answer for definitions that module body code generates" do
       assert {:ok, %TypeAt{kind: :variable, name: :arg, source: :beam}} =
                at("def unquote(name)(arg)", "arg")
+
+      line = Enum.find_index(String.split(@source, "\n"), &(&1 =~ "def unquote(name)(arg)")) + 1
+
+      assert {:ok, [%TypeAt{name: :arg, source: :beam}, %TypeAt{name: :arg, source: :beam}]} =
+               ElixirTypes.variables_at(@source, line, file: @file_name)
     end
   end
 
