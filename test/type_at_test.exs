@@ -136,6 +136,23 @@ defmodule ElixirTypes.TypeAtTest do
       assert Type.to_string(result.type) == "%{id: integer(), name: integer()}"
     end
 
+    test "returns the variables at the positions where they are written" do
+      source = """
+      map = Map.put(%{id: 1}, :name, 2)
+      map
+      """
+
+      assert {:ok, %TypeAt{name: :map, line: 1, column: 1} = first} =
+               ElixirTypes.type_at(source, 1, 1)
+
+      assert Type.to_string(first.type) == "%{id: integer(), name: integer()}"
+
+      assert {:ok, [^first, %TypeAt{name: :map, line: 2, column: 1, type: type}]} =
+               ElixirTypes.variables_at(source, 2)
+
+      assert type == first.type
+    end
+
     test "is checked in the block of a macro call that defines a function" do
       source = """
       defmodule ElixirTypes.Fixtures.BlockTest do

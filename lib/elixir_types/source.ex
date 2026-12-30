@@ -99,7 +99,7 @@ defmodule ElixirTypes.Source do
     for expressions <- blocks(context.body, line) do
       [{_, meta, _} | _] = expressions
       meta = Keyword.take(meta, [:line, :column])
-      args = for name <- variables(expressions), do: {name, meta, nil}
+      args = for name <- variables(expressions), do: {name, Keyword.take(meta, [:line]), nil}
       form = {:def, meta, [{:block, meta, args}, [do: {:__block__, [], expressions}]]}
       {:found, location} = found(form, %{context | forms: [form]})
       location
