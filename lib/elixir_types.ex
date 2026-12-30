@@ -76,6 +76,9 @@ defmodule ElixirTypes do
       chunk. They are used when the compiler has the same type checker
       version as this package.
     * `:debug_info` - the signatures inferred from the module's debug info.
+    * `:cache` - the signatures that the `:cache` holds already. A call with
+      `sources: [:cache]` only reads them, so it returns at once. Fill the
+      cache with `ElixirTypes.Cache.warm/2`.
   * `:cache` - an `ElixirTypes.Cache` that keeps the inferred modules
     between calls.
 
@@ -86,6 +89,8 @@ defmodule ElixirTypes do
   * `{:error, :no_debug_info}` - the module was compiled without the debug
     info of Elixir, like the modules of Erlang/OTP.
   * `{:error, :no_signature}` - the type checker has no signature for the
+    function.
+  * `{:error, :not_inferred}` - the `:cache` source is still to infer the
     function.
 
   For example:

@@ -51,6 +51,25 @@ defmodule ElixirTypes.Exports do
     end
   end
 
+  @doc """
+  Return the signature of an export that the table holds.
+  """
+  @spec cached(:ets.tid(), module(), atom(), arity()) ::
+          {:ok, term()}
+          | {:error, :module_not_found | :undefined_function | :no_signature | :not_inferred}
+  def cached(table, module, function, arity) do
+    case :ets.lookup(table, {module, {function, arity}}) do
+      [{_key, _reason, :pending}] -> {:error, :not_inferred}
+      [{_key, _reason, :none}] -> {:error, :no_signature}
+      [{_key, _reason, signature}] -> {:ok, signature}
+      [] -> {:error, missing(:ets.lookup(table, module))}
+    end
+  end
+
+  defp missing([]), do: :not_inferred
+  defp missing([{_module, :not_found}]), do: :module_not_found
+  defp missing([{_module, _mode}]), do: :undefined_function
+
   @spec warm(:ets.tid(), [module()]) :: :ok
   def warm(table, modules) do
     keep_debug_info(fn ->

@@ -129,7 +129,8 @@ iex> ElixirTypes.Type.maps(found.type)
 ```
 
 You can also compare types with `ElixirTypes.Type.subtype?/2` and
-`ElixirTypes.Type.compatible?/2`.
+`ElixirTypes.Type.compatible?/2`, and read the atoms and the keyword keys of a
+type with `ElixirTypes.Type.atoms/1` and `ElixirTypes.Type.keyword_keys/1`.
 
 ### Caching
 
@@ -148,7 +149,9 @@ The cache is owned by the calling process. When a module is recompiled, call
 
 The first query on a module infers the signatures of the functions it calls.
 To do that work ahead of the query, for example when a file is opened, call
-`ElixirTypes.Cache.warm/2` with the modules of the file.
+`ElixirTypes.Cache.warm/2` with the modules of the file. A call to
+`ElixirTypes.signature/4` with `sources: [:cache]` then reads the signature
+from the cache at once.
 
 ### Low-level API
 

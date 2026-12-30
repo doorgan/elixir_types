@@ -166,6 +166,85 @@ defmodule ElixirTypes.Type do
 
   defp quoted_maps(_type), do: []
 
+  @doc """
+  Returns the atom keys of the keyword lists the type can be.
+
+      iex> source = "options = [limit: 10, order: :asc]\\noptions\\n"
+      iex> {:ok, found} = ElixirTypes.type_at(source, 2, 1)
+      iex> ElixirTypes.Type.keyword_keys(found.type)
+      [:limit, :order]
+
+  A type with no keyword list gives an empty list:
+
+      iex> {:ok, found} = ElixirTypes.type_at("count = 1\\ncount\\n", 2, 1)
+      iex> ElixirTypes.Type.keyword_keys(found.type)
+      []
+
+  """
+  @spec keyword_keys(t()) :: [atom()]
+  def keyword_keys(%__MODULE__{} = type),
+    do: type |> to_quoted() |> quoted_keywords() |> Enum.uniq()
+
+  defp quoted_keywords({operator, _meta, [left, right]}) when operator in [:or, :and],
+    do: quoted_keywords(left) ++ quoted_keywords(right)
+
+  defp quoted_keywords({:dynamic, _meta, [type]}), do: quoted_keywords(type)
+
+  defp quoted_keywords({list, _meta, [elements | _tail]}) when list in [:list, :non_empty_list],
+    do: quoted_pairs(elements)
+
+  defp quoted_keywords(_type), do: []
+
+  defp quoted_pairs({:or, _meta, [left, right]}), do: quoted_pairs(left) ++ quoted_pairs(right)
+  defp quoted_pairs({:{}, _meta, [{:__block__, _, [key]}, _value]}) when is_atom(key), do: [key]
+  defp quoted_pairs(_type), do: []
+
+  @doc """
+  Returns the union of `types`.
+
+  Use it for the type a function returns over all its clauses:
+
+      iex> {:ok, signature} = ElixirTypes.signature(:erlang, :abs, 1)
+      iex> results = for {_arguments, result} <- signature.clauses, do: result
+      iex> results |> ElixirTypes.Type.union() |> to_string()
+      "float() or integer()"
+
+  """
+  @spec union([t()]) :: t()
+  def union(types) do
+    descr = CompilerSnapshot.descriptor_module()
+    new(Enum.reduce(types, descr.none(), &descr.opt_union(&1.descr, &2)))
+  end
+
+  @doc """
+  Returns the atoms of a type.
+
+  Use it to find the modules a value can be:
+
+      iex> source = \"""
+      ...> module = if System.get_env("HOME"), do: String, else: :lists
+      ...> module
+      ...> \"""
+      iex> {:ok, found} = ElixirTypes.type_at(source, 2, 1)
+      iex> ElixirTypes.Type.atoms(found.type)
+      [String, :lists]
+
+  A type with no atom gives an empty list:
+
+      iex> {:ok, found} = ElixirTypes.type_at("count = 1\\ncount\\n", 2, 1)
+      iex> ElixirTypes.Type.atoms(found.type)
+      []
+
+  """
+  @spec atoms(t()) :: [atom()]
+  def atoms(%__MODULE__{} = type), do: type |> to_quoted() |> quoted_atoms()
+
+  defp quoted_atoms({:or, _meta, [left, right]}), do: quoted_atoms(left) ++ quoted_atoms(right)
+  defp quoted_atoms({:dynamic, _meta, [type]}), do: quoted_atoms(type)
+  defp quoted_atoms({:__aliases__, _meta, segments}), do: [Module.concat(segments)]
+  defp quoted_atoms({:__block__, _meta, [atom]}) when is_atom(atom), do: [atom]
+  defp quoted_atoms(_type), do: []
+
   defimpl Inspect do
     def inspect(type, _opts), do: "#ElixirTypes.Type<" <> ElixirTypes.Type.to_string(type) <> ">"
   end

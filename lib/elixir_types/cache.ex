@@ -91,7 +91,9 @@ defmodule ElixirTypes.Cache do
       iex> cache = ElixirTypes.Cache.new()
       iex> ElixirTypes.Cache.warm(cache, [URI])
       :ok
-      iex> {:ok, _found} = ElixirTypes.type_at("uri = URI.parse(\\"/\\")\\nuri\\n", 2, 1, cache: cache)
+      iex> {:ok, signature} = ElixirTypes.signature(URI, :to_string, 1, cache: cache, sources: [:cache])
+      iex> signature.source
+      :cache
       iex> ElixirTypes.Cache.delete(cache)
       true
 

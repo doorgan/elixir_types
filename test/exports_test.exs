@@ -54,6 +54,27 @@ defmodule ElixirTypes.ExportsTest do
     end
   end
 
+  test "the cache source returns the signatures that the cache holds", %{cache: cache} do
+    options = [cache: cache, sources: [:cache]]
+    assert {:error, :not_inferred} = ElixirTypes.signature(Fixtures.Cycle, :parity, 1, options)
+
+    {:ok, inferred} = ElixirTypes.signature(Fixtures.Cycle, :parity, 1, sources: [:debug_info])
+    assert :ok = ElixirTypes.Cache.warm(cache, [Fixtures.Cycle, :lists, ElixirTypes.Missing])
+
+    assert {:ok, %{source: :cache} = held} =
+             ElixirTypes.signature(Fixtures.Cycle, :parity, 1, options)
+
+    assert held.clauses == inferred.clauses
+
+    assert {:error, :undefined_function} =
+             ElixirTypes.signature(Fixtures.Cycle, :none, 0, options)
+
+    assert {:error, :no_signature} = ElixirTypes.signature(:lists, :map, 2, options)
+
+    assert {:error, :module_not_found} =
+             ElixirTypes.signature(ElixirTypes.Missing, :run, 0, options)
+  end
+
   test "returns exports without signatures for Erlang modules", %{table: table} do
     assert {:ok, :erlang, nil, :none} = Exports.fetch_export(table, :lists, :map, 2, true)
   end

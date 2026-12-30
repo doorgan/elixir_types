@@ -29,6 +29,7 @@ defmodule ElixirTypes.Signature do
       `:erlang` BIFs.
     * `:chunk` - the compiler stored it in the module's `ExCk` chunk.
     * `:debug_info` - it was inferred from the module's debug info.
+    * `:cache` - it was read from an `ElixirTypes.Cache`.
   """
 
   alias ElixirTypes.{CompilerSnapshot, Exports, Inference, Type}
@@ -36,7 +37,7 @@ defmodule ElixirTypes.Signature do
   @enforce_keys [:module, :function, :arity, :kind, :domain, :clauses, :source]
   defstruct @enforce_keys
 
-  @type source :: :builtin | :chunk | :debug_info
+  @type source :: :builtin | :chunk | :debug_info | :cache
 
   @type t :: %__MODULE__{
           module: module(),
@@ -49,7 +50,11 @@ defmodule ElixirTypes.Signature do
         }
 
   @type error ::
-          :module_not_found | :undefined_function | :no_debug_info | :no_signature
+          :module_not_found
+          | :undefined_function
+          | :no_debug_info
+          | :no_signature
+          | :not_inferred
 
   @sources [:builtin, :chunk, :debug_info]
 
@@ -98,6 +103,13 @@ defmodule ElixirTypes.Signature do
     end
   end
 
+  defp fetch_from(:cache, module, function, arity, options) do
+    case Keyword.fetch(options, :cache) do
+      {:ok, cache} -> Exports.cached(cache.signatures, module, function, arity)
+      :error -> {:error, :not_inferred}
+    end
+  end
+
   defp chunk_signature(contents, function, arity) do
     case List.keyfind(contents.exports, {function, arity}, 0) do
       {_function_arity, %{sig: {kind, _, _} = signature}} when kind in [:infer, :strong] ->
@@ -112,7 +124,13 @@ defmodule ElixirTypes.Signature do
   end
 
   # Report the most specific reason any source gave.
-  @error_rank [:module_not_found, :no_debug_info, :undefined_function, :no_signature]
+  @error_rank [
+    :module_not_found,
+    :not_inferred,
+    :no_debug_info,
+    :undefined_function,
+    :no_signature
+  ]
 
   defp merge_error({:error, current}, reason) do
     rank = &Enum.find_index(@error_rank, fn error -> error == &1 end)
